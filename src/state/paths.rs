@@ -31,15 +31,32 @@ pub fn app_home() -> PathBuf {
     if cfg!(debug_assertions) {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
     } else {
-        let exe = std::env::current_exe().ok();
         #[cfg(target_os = "macos")]
-        if let Some(home) = exe.as_deref().and_then(macos_bundle_home) {
+        if let Some(home) = std::env::current_exe().ok().as_deref().and_then(macos_bundle_home) {
             return home;
         }
-        exe.and_then(|p| p.parent().map(|p| p.to_path_buf()))
-            .unwrap_or_else(|| PathBuf::from("."))
+        EXE_HOME.clone()
     }
 }
+
+/// Folder of the executable, or the checkout when a release build runs from
+/// `<checkout>/target/<profile>/` with no `data/` beside it (as debug builds
+/// do). A packaged app keeps `data/` next to the executable.
+static EXE_HOME: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+    if exe_dir.join("data").is_dir() {
+        return exe_dir;
+    }
+    let checkout = exe_dir
+        .parent()
+        .filter(|t| t.file_name().is_some_and(|n| n == "target"))
+        .and_then(|t| t.parent())
+        .filter(|root| root.join("Cargo.toml").is_file() && root.join("data").is_dir());
+    checkout.map(|p| p.to_path_buf()).unwrap_or(exe_dir)
+});
 
 /// Inside a macOS `.app` bundle the executable's folder may be read-only
 /// (App Translocation, /Applications), so home moves to

@@ -1189,7 +1189,11 @@ impl Workspace {
             "Confirm",
             format!("Overwrite current classes with {preset_file}?"),
             Box::new(move |ws, _window, cx| {
-                if std::fs::copy(&source, &target).is_ok() {
+                let copied = std::fs::copy(&source, &target);
+                if let Err(e) = &copied {
+                    ws.alert("Error", format!("Could not load {preset_name} into {}: {e}", target.display()));
+                }
+                if copied.is_ok() {
                     Workspace::autolabel_remember_preset(&preset_name, cx);
                     {
                         let state = app_state_mut(cx);
@@ -1349,8 +1353,11 @@ impl Workspace {
     ) {
         self.end_task(cx);
         {
+            if let Err(e) = classes::save_classes(&paths::classes_file(), &new_classes) {
+                let msg = format!("Could not save {}: {e}", paths::classes_file().display());
+                self.alert("Error", msg);
+            }
             let state = app_state_mut(cx);
-            classes::save_classes(&paths::classes_file(), &new_classes).ok();
             state.classes = classes::load_classes(&paths::classes_file());
             state.filtered_classes = (0..state.classes.len()).collect();
             if state.current_class_index >= state.classes.len() as i64 {
