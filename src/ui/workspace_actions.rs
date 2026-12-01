@@ -671,9 +671,10 @@ impl Workspace {
         } else if self.recents_open || self.filter_open {
             self.recents_open = false;
             self.filter_open = false;
-        } else if self.autolabel.model_open || self.autolabel.reasoning_open {
+        } else if self.autolabel.model_open || self.autolabel.reasoning_open || self.autolabel.endpoint_open {
             self.autolabel.model_open = false;
             self.autolabel.reasoning_open = false;
+            self.autolabel.endpoint_open = false;
         } else if matches!(self.modal, Some(Modal::EditClass | Modal::Alert { .. } | Modal::Confirm { .. })) {
             self.modal = None;
             self.show_next_queued_alert(cx);

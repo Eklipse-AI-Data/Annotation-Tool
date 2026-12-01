@@ -172,6 +172,15 @@ pub fn ensure_models(cx: &mut App) {
     }
 }
 
+/// Forgets the model list (it belonged to another endpoint); the next
+/// dropdown open fetches it again.
+pub fn clear_models(cx: &mut App) {
+    let list = cx.default_global::<ModelList>();
+    list.generation += 1;
+    list.fetch = ModelFetch::NotLoaded;
+    list.models.clear();
+}
+
 /// Changes saved Auto Label settings (from the tab's quick dropdowns).
 fn update_saved_settings(cx: &mut App, change: impl FnOnce(&mut AutoLabelSettings)) {
     let state = app_state_mut(cx);
@@ -244,39 +253,72 @@ pub fn reasoning_rows<V: 'static>(
 }
 
 // ---------------------------------------------------------------------------
-// CLIProxyAPI lifetime (started with the app, stopped on quit)
+// CLIProxyAPI lifetime (started by the Start button, stopped on Stop or quit)
 // ---------------------------------------------------------------------------
 
-/// Called once at launch: starts the proxy if enabled and stops it on quit.
+/// Called once at launch: stops the proxy on quit. The proxy itself starts
+/// only when the user clicks Start.
 pub fn proxy_install(cx: &mut App) {
     cx.on_app_quit(|_cx| {
         proxy::shutdown();
         async {}
     })
     .detach();
-    proxy_apply(cx);
-    if !AutoLabelSettings::from_config(&app_state(cx).config.raw).proxy_managed {
+    if !AutoLabelSettings::from_config(&app_state(cx).config.raw).endpoint().local_proxy {
         ensure_models(cx);
     }
 }
 
-/// Brings the proxy in line with the saved settings: (re)starts it when
-/// "Start with the app" is on, stops it when off. Non-blocking.
-pub fn proxy_apply(cx: &mut App) {
+/// Whether the proxy the app started is up or coming up.
+fn app_proxy_up() -> bool {
+    matches!(proxy::state(), ProxyState::Running { .. } | ProxyState::Starting)
+}
+
+/// Start button: starts the local CLIProxyAPI of the active endpoint with the
+/// saved settings (restarts it if its launch settings changed). Non-blocking.
+pub fn proxy_start(cx: &mut App) {
     let mut settings = AutoLabelSettings::from_config(&app_state(cx).config.raw);
-    if !settings.proxy_managed {
-        proxy::stop();
-        cx.refresh_windows();
-        return;
-    }
     // The app writes the proxy config itself, so a key can be made up.
-    if settings.proxy_config.trim().is_empty() && settings.api_key.trim().is_empty() {
-        settings.api_key = proxy::generate_key();
+    if settings.endpoint().local_proxy && settings.proxy_config.trim().is_empty() && settings.endpoint().api_key.trim().is_empty() {
+        settings.endpoint_mut().api_key = proxy::generate_key();
         let state = app_state_mut(cx);
         settings.store(&mut state.config.raw);
         state.config.save();
     }
     proxy_start_with(settings, cx);
+}
+
+/// Stop button.
+pub fn proxy_stop(cx: &mut App) {
+    proxy::stop();
+    clear_models(cx);
+    cx.refresh_windows();
+}
+
+/// Brings the proxy and the model list in line with the saved settings after
+/// the endpoint or its settings changed. Never starts a stopped proxy: a
+/// running one is restarted when its launch settings changed, or stopped when
+/// the active endpoint no longer uses it.
+pub fn endpoint_changed(cx: &mut App) {
+    let settings = AutoLabelSettings::from_config(&app_state(cx).config.raw);
+    if settings.endpoint().local_proxy {
+        if app_proxy_up() {
+            // Restarts only if needed; reloads the model list once it's up.
+            proxy_start_with(settings, cx);
+            return;
+        }
+        if proxy::state() == ProxyState::External {
+            refresh_models(settings, cx);
+        } else {
+            clear_models(cx);
+        }
+    } else {
+        if app_proxy_up() {
+            proxy::stop();
+        }
+        refresh_models(settings, cx);
+    }
+    cx.refresh_windows();
 }
 
 /// Starts (or restarts, if its launch settings changed) the proxy with these
@@ -302,14 +344,8 @@ pub fn proxy_start_with(settings: AutoLabelSettings, cx: &mut App) {
     .detach();
 }
 
-/// Restarts a managed proxy (e.g. after a Codex sign-in) — stop, then apply.
-pub fn proxy_restart(cx: &mut App) {
-    proxy::stop();
-    proxy_apply(cx);
-}
-
-/// Opens the Codex sign-in console; restarts the proxy once it closes so the
-/// new account is picked up.
+/// Opens the Codex sign-in console; once it closes, restarts the proxy if it
+/// is running so the new account is picked up.
 pub fn proxy_codex_login(settings: &AutoLabelSettings, cx: &mut App) -> Result<(), String> {
     proxy::start_codex_login(settings)?;
     cx.spawn(async move |cx: &mut gpui::AsyncApp| {
@@ -317,8 +353,9 @@ pub fn proxy_codex_login(settings: &AutoLabelSettings, cx: &mut App) -> Result<(
             smol::Timer::after(std::time::Duration::from_millis(700)).await;
         }
         let _ = cx.update(|cx| {
-            if AutoLabelSettings::from_config(&app_state(cx).config.raw).proxy_managed {
-                proxy_restart(cx);
+            if app_proxy_up() {
+                proxy::stop();
+                proxy_start(cx);
             } else {
                 cx.refresh_windows();
             }
@@ -328,20 +365,19 @@ pub fn proxy_codex_login(settings: &AutoLabelSettings, cx: &mut App) -> Result<(
     Ok(())
 }
 
-/// Saved settings, if a model is set and the (managed) proxy is up.
+/// Saved settings, if a model is set and (for the local proxy) it is up.
 fn endpoint_ready(cx: &mut App) -> Result<AutoLabelSettings, String> {
     let settings = AutoLabelSettings::from_config(&app_state(cx).config.raw);
     if let Some(msg) = settings.missing() {
         return Err(msg.to_string());
     }
-    if settings.proxy_managed {
+    if settings.endpoint().local_proxy {
         match proxy::state() {
             ProxyState::Starting => {
                 return Err("CLIProxyAPI is still starting. Try again in a few seconds.".into());
             }
             ProxyState::Off => {
-                proxy_apply(cx);
-                return Err("Starting CLIProxyAPI… try again in a few seconds.".into());
+                return Err("CLIProxyAPI is not running. Click Start in the Auto Label tab.".into());
             }
             ProxyState::Failed(e) => return Err(e),
             ProxyState::Running { .. } | ProxyState::External => {}
@@ -451,6 +487,7 @@ pub struct AutoLabelPanel {
     pub collapse_examples: bool,
     pub model_open: bool,
     pub reasoning_open: bool,
+    pub endpoint_open: bool,
     /// Labeling guide of the active preset.
     pub guide: Guide,
     /// Guide import: `None` = idle; `Some(text)` = busy (choosing files,
@@ -476,6 +513,7 @@ impl AutoLabelPanel {
             collapse_examples: true,
             model_open: false,
             reasoning_open: false,
+            endpoint_open: false,
             guide: Guide::default(),
             guide_busy: None,
         }
@@ -948,8 +986,9 @@ impl Workspace {
         };
         let path = PathBuf::from(&app_state(cx).image_dir).join(&filename);
         self.autolabel.testing = true;
-        self.autolabel.message = Some((false, format!("Asking {} about {filename}…", settings.model)));
-        self.set_status(format!("Auto Label: asking {}…", settings.model), cx);
+        let model = settings.endpoint().model.clone();
+        self.autolabel.message = Some((false, format!("Asking {model} about {filename}…")));
+        self.set_status(format!("Auto Label: asking {model}…"), cx);
 
         let (tx, rx) = smol::channel::bounded(1);
         let worker_path = path.clone();
@@ -1114,7 +1153,7 @@ impl Workspace {
             candidates.len(),
             target_names.join(", "),
             settings.max_examples_per_class,
-            settings.model,
+            settings.endpoint().model,
             settings.concurrency,
         );
         if example_total == 0 {
@@ -1175,7 +1214,7 @@ impl Workspace {
             }
         });
 
-        let model = AutoLabelSettings::from_config(&app_state(cx).config.raw).model;
+        let model = AutoLabelSettings::from_config(&app_state(cx).config.raw).endpoint().model.clone();
         let ws = cx.entity();
         cx.spawn(async move |_this: gpui::WeakEntity<Workspace>, cx: &mut gpui::AsyncApp| {
             let mut stats = BatchStats { total, ..Default::default() };
@@ -1333,11 +1372,51 @@ impl Workspace {
             div().w(px(64.)).flex_none().text_size(px(11.)).text_color(theme.rgb(theme.fg_muted)).child(text)
         };
 
+        let endpoint = settings.endpoint().clone();
+        let active = settings.active_index();
+        let mut endpoint_dd = div().id("al-endpoint-dd").flex_1().min_w_0().child(
+            widgets::dropdown_button("al-endpoint-btn", endpoint.label(), false, self.autolabel.endpoint_open, theme)
+                .on_click(cx.listener(|ws: &mut Workspace, _, _, cx| {
+                    if !ws.popover_just_closed() {
+                        ws.autolabel.endpoint_open = !ws.autolabel.endpoint_open;
+                        ws.autolabel.model_open = false;
+                        ws.autolabel.reasoning_open = false;
+                    }
+                    cx.notify();
+                })),
+        );
+        if self.autolabel.endpoint_open {
+            let rows: Vec<gpui::AnyElement> = settings
+                .endpoints
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    widgets::dropdown_row(("al-tab-endpoint", i), e.label(), i == active, theme)
+                        .on_click(cx.listener(move |ws: &mut Workspace, _, _, cx| {
+                            ws.autolabel.endpoint_open = false;
+                            if i != active {
+                                update_saved_settings(cx, |s| s.active = i);
+                                ws.autolabel.message = None;
+                                endpoint_changed(cx);
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                })
+                .collect();
+            endpoint_dd = endpoint_dd.child(widgets::popover("al-tab-endpoint-pop", px(250.), px(320.), theme, rows,
+                cx.listener(|ws: &mut Workspace, _, _, cx| {
+                    ws.autolabel.endpoint_open = false;
+                    ws.popover_closed_at = Some(std::time::Instant::now());
+                    cx.notify();
+                })));
+        }
+
         let mut model_dd = div().id("al-model-dd").flex_1().min_w_0().child(
             widgets::dropdown_button(
                 "al-model-btn",
-                if settings.model.is_empty() { "Select a model…".to_string() } else { settings.model.clone() },
-                settings.model.is_empty(),
+                if endpoint.model.is_empty() { "Select a model…".to_string() } else { endpoint.model.clone() },
+                endpoint.model.is_empty(),
                 self.autolabel.model_open,
                 theme,
             )
@@ -1345,6 +1424,7 @@ impl Workspace {
                 if !ws.popover_just_closed() {
                     ws.autolabel.model_open = !ws.autolabel.model_open;
                     ws.autolabel.reasoning_open = false;
+                    ws.autolabel.endpoint_open = false;
                     if ws.autolabel.model_open {
                         ensure_models(cx);
                     }
@@ -1355,11 +1435,11 @@ impl Workspace {
         if self.autolabel.model_open {
             let rows = model_rows(
                 "al-tab-model",
-                &settings.model,
+                &endpoint.model,
                 theme,
                 cx,
                 |ws: &mut Workspace, model, cx| {
-                    update_saved_settings(cx, |s| s.model = model);
+                    update_saved_settings(cx, |s| s.endpoint_mut().model = model);
                     ws.autolabel.model_open = false;
                     ws.autolabel.message = None;
                     cx.notify();
@@ -1380,8 +1460,8 @@ impl Workspace {
         let mut reasoning_dd = div().id("al-reasoning-dd").flex_1().min_w_0().child(
             widgets::dropdown_button(
                 "al-reasoning-btn",
-                al_settings::reasoning_label(&settings.reasoning_effort),
-                settings.reasoning_effort.is_empty(),
+                al_settings::reasoning_label(&endpoint.reasoning_effort),
+                endpoint.reasoning_effort.is_empty(),
                 self.autolabel.reasoning_open,
                 theme,
             )
@@ -1389,14 +1469,15 @@ impl Workspace {
                 if !ws.popover_just_closed() {
                     ws.autolabel.reasoning_open = !ws.autolabel.reasoning_open;
                     ws.autolabel.model_open = false;
+                    ws.autolabel.endpoint_open = false;
                 }
                 cx.notify();
             })),
         );
         if self.autolabel.reasoning_open {
-            let rows = reasoning_rows("al-tab-reasoning", &settings.reasoning_effort, theme, cx,
+            let rows = reasoning_rows("al-tab-reasoning", &endpoint.reasoning_effort, theme, cx,
                 |ws: &mut Workspace, level, cx| {
-                    update_saved_settings(cx, |s| s.reasoning_effort = level);
+                    update_saved_settings(cx, |s| s.endpoint_mut().reasoning_effort = level);
                     ws.autolabel.reasoning_open = false;
                     cx.notify();
                 });
@@ -1408,13 +1489,14 @@ impl Workspace {
                 })));
         }
 
-        let (endpoint_err, endpoint_line) = if settings.proxy_managed {
-            proxy_status_line(&proxy::state())
+        let proxy_state = proxy::state();
+        let (endpoint_err, endpoint_line) = if endpoint.local_proxy {
+            proxy_status_line(&proxy_state)
         } else {
-            (false, settings.base().to_string())
+            (false, endpoint.base().to_string())
         };
-        let can_start = settings.proxy_managed
-            && matches!(proxy::state(), ProxyState::Off | ProxyState::Failed(_));
+        let can_start = endpoint.local_proxy && matches!(proxy_state, ProxyState::Off | ProxyState::Failed(_));
+        let can_stop = matches!(proxy_state, ProxyState::Running { .. } | ProxyState::Starting);
 
         let setup = div()
             .flex_none()
@@ -1431,6 +1513,7 @@ impl Workspace {
                     .child(div().text_size(px(11.)).text_color(theme.rgb(theme.fg_muted)).child("Class preset"))
                     .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).child(self.autolabel.preset.clone())),
             )
+            .child(div().flex().items_center().gap(px(8.)).child(field_label("Endpoint")).child(endpoint_dd))
             .child(div().flex().items_center().gap(px(8.)).child(field_label("Model")).child(model_dd))
             .child(div().flex().items_center().gap(px(8.)).child(field_label("Reasoning")).child(reasoning_dd))
             .child(
@@ -1449,7 +1532,12 @@ impl Workspace {
                     )
                     .when(can_start, |el| {
                         el.child(widgets::header_link("al-proxy-start", "Start", theme).on_click(cx.listener(
-                            |_ws: &mut Workspace, _, _, cx| proxy_restart(cx),
+                            |_ws: &mut Workspace, _, _, cx| proxy_start(cx),
+                        )))
+                    })
+                    .when(can_stop, |el| {
+                        el.child(widgets::header_link("al-proxy-stop", "Stop", theme).on_click(cx.listener(
+                            |_ws: &mut Workspace, _, _, cx| proxy_stop(cx),
                         )))
                     })
                     .child(

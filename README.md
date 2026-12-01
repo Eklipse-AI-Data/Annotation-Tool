@@ -76,18 +76,28 @@ the original Tk syntax, so both tools read them).
 ## Auto Label (LLM few-shot labeling)
 
 The **Auto Label** tab (sparkles button in the toolbar) lets an LLM label a folder from a
-few examples you label by hand. It talks to any OpenAI-compatible endpoint; to use a
-**Codex / ChatGPT subscription** it goes through [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI),
-which the app can run for you: it starts when the app opens and stops when the app closes
-(it is tied to the app process, so it also stops if the app crashes).
+few examples you label by hand. It talks to any OpenAI-compatible endpoint. You can save
+several endpoints (for example the local CLIProxyAPI and your other proxies) and switch
+between them with the **Endpoint** dropdown in the Auto Label tab. Each endpoint keeps its
+own URL, API key, model and reasoning effort.
+
+To use a **Codex / ChatGPT subscription**, the app can run [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)
+for you. It starts only when you click **Start** (Auto Label tab or Settings → Auto Label),
+and stops on **Stop** or when the app closes (it is tied to the app process, so it also
+stops if the app crashes).
 
 1. Download the CLIProxyAPI Windows release (`CLIProxyAPI_<version>_windows_amd64.zip`) and
    put `cli-proxy-api.exe` in `cliproxy\` next to the app (or anywhere, and browse to it).
-2. **Settings → Auto Label → CLIProxyAPI**: tick **Start CLIProxyAPI when the app opens…**,
-   click **Sign in to Codex…** and finish the ChatGPT login in the browser (once; the login
-   is kept in `%USERPROFILE%\.cli-proxy-api`).
-3. Keep the endpoint `http://127.0.0.1:8317/v1`, click **Test connection**, pick a model,
-   **Save & Close**.
+2. **Settings → Auto Label**: select the **Local CLIProxyAPI** endpoint (ticked as *the
+   CLIProxyAPI run by this app*), click **Sign in to Codex…** and finish the ChatGPT login
+   in the browser (once; the login is kept in `%USERPROFILE%\.cli-proxy-api`).
+3. Keep the endpoint URL `http://127.0.0.1:8317/v1`, click **Start**, then **Test
+   connection**, pick a model, **Save & Close**.
+
+To add another proxy: **Settings → Auto Label → Add**, enter a name, its URL (for example
+`https://proxy.example.com/v1`) and API key, leave the CLIProxyAPI box unticked, pick a
+model and **Save & Close**. Switching to an endpoint that is not the local CLIProxyAPI
+stops the local proxy if it was running.
 
 The app writes the proxy's config itself (`cliproxy\config.yaml`: loopback only, the port
 from the endpoint URL, the API key field as the client key, generated if empty) and logs to

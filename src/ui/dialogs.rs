@@ -6,7 +6,7 @@ use gpui::{div, prelude::*, px, App, AppContext, Context, Entity, Focusable, Int
     IntoElement, SharedString, Styled, Window};
 
 use crate::autolabel::proxy::{self, ProxyState};
-use crate::autolabel::settings::{AutoLabelSettings, DEFAULT_BASE_URL};
+use crate::autolabel::settings::{AutoLabelSettings, Endpoint, DEFAULT_BASE_URL};
 use crate::state::config::{gpui_to_tk, BINDABLE_ACTIONS};
 use crate::state::paths;
 
@@ -54,17 +54,20 @@ const TABS: [SettingsTab; 7] = [
 
 /// Text fields of the Auto Label settings tab.
 struct AutoLabelFields {
+    /// Working copy of the saved endpoints. The selected one is edited in the
+    /// fields below and becomes the active endpoint on Save.
+    endpoints: Vec<Endpoint>,
+    selected: usize,
+    name: Entity<Entry>,
     base_url: Entity<Entry>,
     api_key: Entity<Entry>,
-    model: String,
-    reasoning: String,
+    endpoint_open: bool,
     model_open: bool,
     reasoning_open: bool,
     popover_closed_at: Option<std::time::Instant>,
     concurrency: Entity<Entry>,
     max_side: Entity<Entry>,
     max_examples: Entity<Entry>,
-    proxy_managed: bool,
     proxy_exe: Entity<Entry>,
     proxy_config: Entity<Entry>,
     /// `(is_error, text)` from the last proxy button.
@@ -80,35 +83,90 @@ impl AutoLabelFields {
                 e
             })
         };
+        let endpoint = s.endpoint();
         Self {
-            base_url: field(DEFAULT_BASE_URL, s.base_url.clone(), cx),
-            api_key: field("Client key (made up automatically when the app runs the proxy)", s.api_key.clone(), cx),
-            model: s.model.clone(),
-            reasoning: s.reasoning_effort.clone(),
+            endpoints: s.endpoints.clone(),
+            selected: s.active_index(),
+            name: field("Name shown in the endpoint list", endpoint.name.clone(), cx),
+            base_url: field(DEFAULT_BASE_URL, endpoint.base_url.clone(), cx),
+            api_key: field("API key (made up automatically for the app-run CLIProxyAPI)", endpoint.api_key.clone(), cx),
+            endpoint_open: false,
             model_open: false,
             reasoning_open: false,
             popover_closed_at: None,
             concurrency: field("3", s.concurrency.to_string(), cx),
             max_side: field("1280", s.max_side.to_string(), cx),
             max_examples: field("3", s.max_examples_per_class.to_string(), cx),
-            proxy_managed: s.proxy_managed,
             proxy_exe: field("Auto-detect: cliproxy\\cli-proxy-api.exe in the app folder, or PATH", s.proxy_exe.clone(), cx),
             proxy_config: field("Empty = the app writes its own config", s.proxy_config.clone(), cx),
             proxy_msg: None,
         }
     }
 
+    /// The endpoint being edited (model, reasoning and the local-proxy flag
+    /// are stored on it directly; the text fields only on commit).
+    fn current(&self) -> &Endpoint {
+        &self.endpoints[self.selected]
+    }
+
+    fn current_mut(&mut self) -> &mut Endpoint {
+        &mut self.endpoints[self.selected]
+    }
+
+    /// Copies the typed name, URL and key into `e`.
+    fn commit_into(&self, e: &mut Endpoint, cx: &App) {
+        let text = |entry: &Entity<Entry>| entry.read(cx).text().trim().to_string();
+        e.name = text(&self.name);
+        e.base_url = text(&self.base_url);
+        if e.base_url.is_empty() && e.local_proxy {
+            e.base_url = DEFAULT_BASE_URL.to_string();
+        }
+        e.api_key = text(&self.api_key);
+    }
+
+    /// Shows the selected endpoint in the text fields.
+    fn load(&mut self, cx: &mut Context<SettingsView>) {
+        let e = self.current().clone();
+        self.name.update(cx, |en, cx| en.set_text(&e.name, cx));
+        self.base_url.update(cx, |en, cx| en.set_text(&e.base_url, cx));
+        self.api_key.update(cx, |en, cx| en.set_text(&e.api_key, cx));
+    }
+
+    fn select(&mut self, index: usize, cx: &mut Context<SettingsView>) {
+        let mut e = self.current().clone();
+        self.commit_into(&mut e, cx);
+        self.endpoints[self.selected] = e;
+        self.selected = index.min(self.endpoints.len() - 1);
+        self.load(cx);
+    }
+
+    fn add(&mut self, cx: &mut Context<SettingsView>) {
+        self.endpoints.push(Endpoint {
+            name: format!("Endpoint {}", self.endpoints.len() + 1),
+            base_url: String::new(),
+            local_proxy: false,
+            ..Default::default()
+        });
+        self.select(self.endpoints.len() - 1, cx);
+    }
+
+    /// Removes the selected endpoint (the last one stays).
+    fn remove(&mut self, cx: &mut Context<SettingsView>) {
+        if self.endpoints.len() <= 1 {
+            return;
+        }
+        self.endpoints.remove(self.selected);
+        self.selected = self.selected.min(self.endpoints.len() - 1);
+        self.load(cx);
+    }
+
     /// Settings as currently typed (unparseable numbers keep `base` values).
     fn read(&self, base: &AutoLabelSettings, cx: &App) -> AutoLabelSettings {
         let text = |e: &Entity<Entry>| e.read(cx).text().trim().to_string();
         let mut s = base.clone();
-        s.base_url = text(&self.base_url);
-        if s.base_url.is_empty() {
-            s.base_url = DEFAULT_BASE_URL.to_string();
-        }
-        s.api_key = text(&self.api_key);
-        s.model = self.model.trim().to_string();
-        s.reasoning_effort = self.reasoning.clone();
+        s.endpoints = self.endpoints.clone();
+        self.commit_into(&mut s.endpoints[self.selected], cx);
+        s.active = self.selected;
         if let Ok(v) = text(&self.concurrency).parse::<usize>() {
             s.concurrency = v.clamp(1, 16);
         }
@@ -118,7 +176,6 @@ impl AutoLabelFields {
         if let Ok(v) = text(&self.max_examples).parse::<usize>() {
             s.max_examples_per_class = v.clamp(0, 10);
         }
-        s.proxy_managed = self.proxy_managed;
         s.proxy_exe = text(&self.proxy_exe).trim_matches('"').to_string();
         s.proxy_config = text(&self.proxy_config).trim_matches('"').to_string();
         s
@@ -224,15 +281,35 @@ impl SettingsView {
     }
 
     /// Typed settings, with a client key made up if the app writes the proxy
-    /// config and none is set (shown in the API key field).
+    /// config for a local endpoint and none is set (shown in the API key field).
     fn auto_label_settings_with_key(&mut self, cx: &mut Context<Self>) -> AutoLabelSettings {
         let mut s = self.auto_label_settings(cx);
-        if s.proxy_config.is_empty() && s.api_key.is_empty() {
-            s.api_key = proxy::generate_key();
-            let key = s.api_key.clone();
+        if s.endpoint().local_proxy && s.proxy_config.is_empty() && s.endpoint().api_key.is_empty() {
+            let key = proxy::generate_key();
+            s.endpoint_mut().api_key = key.clone();
             self.auto_label.api_key.update(cx, |e, cx| e.set_text(&key, cx));
         }
         s
+    }
+
+    /// Switches the endpoint being edited; its model list is loaded on demand.
+    fn select_endpoint(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.auto_label.select(index, cx);
+        self.auto_label.endpoint_open = false;
+        super::autolabel_ui::clear_models(cx);
+        cx.notify();
+    }
+
+    fn add_endpoint(&mut self, cx: &mut Context<Self>) {
+        self.auto_label.add(cx);
+        super::autolabel_ui::clear_models(cx);
+        cx.notify();
+    }
+
+    fn remove_endpoint(&mut self, cx: &mut Context<Self>) {
+        self.auto_label.remove(cx);
+        super::autolabel_ui::clear_models(cx);
+        cx.notify();
     }
 
     fn proxy_start(&mut self, cx: &mut Context<Self>) {
@@ -311,8 +388,9 @@ impl SettingsView {
         al.store(&mut app_state_mut(cx).config.raw);
         let config = app_state(cx).config.clone();
         config.save();
-        // Start/stop/restart CLIProxyAPI to match (no-op if nothing changed).
-        super::autolabel_ui::proxy_apply(cx);
+        // Restart a running proxy whose settings changed, or stop it if the
+        // active endpoint no longer uses it. A stopped proxy stays stopped.
+        super::autolabel_ui::endpoint_changed(cx);
         let ws = self.workspace.clone();
         cx.spawn(async move |_this: gpui::WeakEntity<SettingsView>, cx: &mut gpui::AsyncApp| {
             let _ = cx.update(|cx| {
@@ -1126,8 +1204,56 @@ impl SettingsView {
         };
         let label_cell = |label: &'static str| div().w(px(150.)).flex_none().child(widgets::body_text(label, theme));
 
+        // Endpoint list: pick the one to edit (and use after Save), add, remove.
+        let selected = self.auto_label.selected;
+        let mut endpoint_dd = div().id("al-set-endpoint-dd").flex_1().min_w_0().child(
+            widgets::dropdown_button(
+                "al-set-endpoint-btn",
+                self.auto_label.current().label(),
+                false,
+                self.auto_label.endpoint_open,
+                theme,
+            )
+            .on_click(cx.listener(|view: &mut SettingsView, _, _, cx| {
+                if !view.popover_just_closed() {
+                    view.auto_label.endpoint_open = !view.auto_label.endpoint_open;
+                    view.auto_label.model_open = false;
+                    view.auto_label.reasoning_open = false;
+                }
+                cx.notify();
+            })),
+        );
+        if self.auto_label.endpoint_open {
+            let rows: Vec<gpui::AnyElement> = self
+                .auto_label
+                .endpoints
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    // The selected endpoint's name may be mid-edit: show the typed one.
+                    let label = if i == selected {
+                        let typed = self.auto_label.name.read(cx).text().trim().to_string();
+                        if typed.is_empty() { e.label() } else { typed }
+                    } else {
+                        e.label()
+                    };
+                    widgets::dropdown_row(("al-set-endpoint", i), label, i == selected, theme)
+                        .on_click(cx.listener(move |view: &mut SettingsView, _, _, cx| view.select_endpoint(i, cx)))
+                        .into_any_element()
+                })
+                .collect();
+            endpoint_dd = endpoint_dd.child(widgets::popover("al-set-endpoint-pop", px(320.), px(320.), theme, rows,
+                cx.listener(|view: &mut SettingsView, _, _, cx| {
+                    view.auto_label.endpoint_open = false;
+                    view.auto_label.popover_closed_at = Some(std::time::Instant::now());
+                    cx.notify();
+                })));
+        }
+        let can_remove = self.auto_label.endpoints.len() > 1;
+        let local_proxy = self.auto_label.current().local_proxy;
+
         // Model dropdown (+ connection test / reload).
-        let model = self.auto_label.model.clone();
+        let model = self.auto_label.current().model.clone();
         let mut model_dd = div().id("al-set-model-dd").flex_1().min_w_0().child(
             widgets::dropdown_button(
                 "al-set-model-btn",
@@ -1140,6 +1266,7 @@ impl SettingsView {
                 if !view.popover_just_closed() {
                     view.auto_label.model_open = !view.auto_label.model_open;
                     view.auto_label.reasoning_open = false;
+                    view.auto_label.endpoint_open = false;
                     let empty = super::autolabel_ui::model_list(cx).is_none_or(|l| l.needs_fetch());
                     if view.auto_label.model_open && empty {
                         view.test_auto_label_connection(cx);
@@ -1155,7 +1282,7 @@ impl SettingsView {
                 theme,
                 cx,
                 |view: &mut SettingsView, m, cx| {
-                    view.auto_label.model = m;
+                    view.auto_label.current_mut().model = m;
                     view.auto_label.model_open = false;
                     cx.notify();
                 },
@@ -1170,7 +1297,7 @@ impl SettingsView {
         }
 
         // Reasoning effort dropdown.
-        let reasoning = self.auto_label.reasoning.clone();
+        let reasoning = self.auto_label.current().reasoning_effort.clone();
         let mut reasoning_dd = div().id("al-set-reasoning-dd").flex_1().min_w_0().child(
             widgets::dropdown_button(
                 "al-set-reasoning-btn",
@@ -1183,6 +1310,7 @@ impl SettingsView {
                 if !view.popover_just_closed() {
                     view.auto_label.reasoning_open = !view.auto_label.reasoning_open;
                     view.auto_label.model_open = false;
+                    view.auto_label.endpoint_open = false;
                 }
                 cx.notify();
             })),
@@ -1190,7 +1318,7 @@ impl SettingsView {
         if self.auto_label.reasoning_open {
             let rows = super::autolabel_ui::reasoning_rows("al-set-reasoning", &reasoning, theme, cx,
                 |view: &mut SettingsView, level, cx| {
-                    view.auto_label.reasoning = level;
+                    view.auto_label.current_mut().reasoning_effort = level;
                     view.auto_label.reasoning_open = false;
                     cx.notify();
                 });
@@ -1224,14 +1352,46 @@ impl SettingsView {
                     .text_size(px(13.5))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(theme.rgb(theme.fg_highlight))
-                    .child("Auto Label endpoint"),
+                    .child("Auto Label endpoints"),
             )
             .child(widgets::caption(
-                "Any OpenAI-compatible endpoint. For a Codex subscription use CLIProxyAPI at http://127.0.0.1:8317/v1; the app can start and stop it for you (see CLIProxyAPI below).",
+                "Any OpenAI-compatible endpoints: the CLIProxyAPI this app runs (for a Codex subscription), or your other proxies. The selected endpoint is used after Save & Close; switch it any time in the Auto Label tab.",
                 theme,
             ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().w(px(146.)).flex_none().child(widgets::body_text("Endpoint", theme)))
+                    .child(endpoint_dd)
+                    .child(
+                        widgets::button("al-endpoint-add", "Add", BtnVariant::Default, theme)
+                            .on_click(cx.listener(|view: &mut SettingsView, _, _, cx| view.add_endpoint(cx))),
+                    )
+                    .when(can_remove, |el| {
+                        el.child(
+                            widgets::button("al-endpoint-remove", "Remove", BtnVariant::Default, theme)
+                                .on_click(cx.listener(|view: &mut SettingsView, _, _, cx| view.remove_endpoint(cx))),
+                        )
+                    }),
+            )
+            .child(row("Name", &f.name, ""))
             .child(row("Endpoint URL", &f.base_url, ""))
             .child(row("API key", &f.api_key, ""))
+            .child(
+                widgets::checkbox(
+                    "al-endpoint-local",
+                    "This is the CLIProxyAPI run by this app (it starts only when you click Start)",
+                    local_proxy,
+                    theme,
+                )
+                .on_click(cx.listener(|view: &mut SettingsView, _, _, cx| {
+                    let e = view.auto_label.current_mut();
+                    e.local_proxy = !e.local_proxy;
+                    cx.notify();
+                })),
+            )
             .child(
                 div()
                     .flex()
@@ -1290,7 +1450,6 @@ impl SettingsView {
     fn render_proxy_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = ThemeState::current(cx);
         let f = &self.auto_label;
-        let managed = f.proxy_managed;
         let typed = f.read(&AutoLabelSettings::default(), cx);
         let exe = proxy::find_exe(&typed.proxy_exe);
         let exe_line: (bool, String) = match &exe {
@@ -1338,18 +1497,6 @@ impl SettingsView {
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(theme.rgb(theme.fg_highlight))
                     .child("CLIProxyAPI"),
-            )
-            .child(
-                widgets::checkbox(
-                    "al-proxy-managed",
-                    "Start CLIProxyAPI when the app opens and stop it when the app closes",
-                    managed,
-                    theme,
-                )
-                .on_click(cx.listener(|view: &mut SettingsView, _, _, cx| {
-                    view.auto_label.proxy_managed = !view.auto_label.proxy_managed;
-                    cx.notify();
-                })),
             )
             .child(
                 div()
@@ -1403,7 +1550,7 @@ impl SettingsView {
             .child(line(state_err, state_text))
             .when_some(msg, |el, (is_err, text)| el.child(line(is_err, text)))
             .child(widgets::caption(
-                "Unless you set your own config file, the app writes the proxy config itself: 127.0.0.1, the port from the endpoint URL, and the API key above. Sign in once; the login is kept in %USERPROFILE%\\.cli-proxy-api.",
+                "Click Start here or in the Auto Label tab to run CLIProxyAPI; it never starts on its own and stops when the app closes. Unless you set your own config file, the app writes the proxy config itself: 127.0.0.1, the port from the selected endpoint URL, and its API key. Sign in once; the login is kept in %USERPROFILE%\\.cli-proxy-api.",
                 theme,
             ))
             .into_any_element()

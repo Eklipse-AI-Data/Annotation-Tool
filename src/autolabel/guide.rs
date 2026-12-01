@@ -141,8 +141,9 @@ pub fn import_sources(root: &Path, preset: &str, sources: &[PathBuf]) -> Result<
 /// Request asking which of `classes` a guide page explains, plus a short hint each.
 pub fn tag_request(settings: &AutoLabelSettings, classes: &[String], page_data_url: &str) -> Value {
     let list = classes.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
+    let endpoint = settings.endpoint();
     let mut body = json!({
-        "model": settings.model.trim(),
+        "model": endpoint.model.trim(),
         "messages": [
             {"role": "system", "content": format!(
                 "You read pages of a labeling guide for an object-detection dataset of video-game screenshots. \
@@ -163,7 +164,7 @@ pub fn tag_request(settings: &AutoLabelSettings, classes: &[String], page_data_u
         ],
         "stream": false,
     });
-    let effort = settings.reasoning_effort.trim();
+    let effort = endpoint.reasoning_effort.trim();
     if !effort.is_empty() {
         body["reasoning_effort"] = Value::String(effort.to_string());
     }

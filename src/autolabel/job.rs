@@ -152,6 +152,7 @@ fn process_one(labeler: &Labeler, image_dir: &Path, label_dir: &Path, filename: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::autolabel::settings::Endpoint;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
@@ -207,7 +208,10 @@ mod tests {
         // b already has labels → must be skipped untouched.
         std::fs::write(images.join("b.txt"), "0 0.5 0.5 0.1 0.1\n").unwrap();
 
-        let settings = AutoLabelSettings { base_url: base, model: "m".into(), timeout_secs: 10, ..Default::default() };
+        let settings = AutoLabelSettings {
+            timeout_secs: 10,
+            ..AutoLabelSettings::with_endpoint(Endpoint { base_url: base, model: "m".into(), ..Default::default() })
+        };
         let labeler = Labeler::prepare(settings, &lib, "wz", vec![(2, "kill_banner".into())], &BTreeMap::new()).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         run_batch(
@@ -243,7 +247,11 @@ mod tests {
 
     #[test]
     fn cancelled_before_start_processes_nothing() {
-        let settings = AutoLabelSettings { base_url: "http://127.0.0.1:9/v1".into(), model: "m".into(), ..Default::default() };
+        let settings = AutoLabelSettings::with_endpoint(Endpoint {
+            base_url: "http://127.0.0.1:9/v1".into(),
+            model: "m".into(),
+            ..Default::default()
+        });
         let lib = temp_dir("lib2");
         let labeler = Labeler::prepare(settings, &lib, "wz", vec![(0, "x".into())], &BTreeMap::new()).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -259,7 +267,7 @@ mod tests {
         let lib = temp_dir("lib3");
         let no_model = AutoLabelSettings::default();
         assert!(Labeler::prepare(no_model, &lib, "wz", vec![(0, "x".into())], &BTreeMap::new()).is_err());
-        let ok = AutoLabelSettings { model: "m".into(), ..Default::default() };
+        let ok = AutoLabelSettings::with_endpoint(Endpoint { model: "m".into(), ..Default::default() });
         assert!(Labeler::prepare(ok, &lib, "wz", vec![], &BTreeMap::new()).is_err());
         std::fs::remove_dir_all(lib).ok();
     }

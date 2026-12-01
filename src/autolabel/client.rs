@@ -25,7 +25,7 @@ impl Client {
         Self {
             agent,
             base: settings.base().to_string(),
-            api_key: settings.api_key.trim().to_string(),
+            api_key: settings.endpoint().api_key.trim().to_string(),
         }
     }
 
@@ -160,6 +160,7 @@ pub fn truncate(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::autolabel::settings::Endpoint;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
@@ -205,11 +206,13 @@ mod tests {
 
     fn settings(base: &str) -> AutoLabelSettings {
         AutoLabelSettings {
-            base_url: base.to_string(),
-            api_key: "secret".into(),
-            model: "m".into(),
             timeout_secs: 10,
-            ..Default::default()
+            ..AutoLabelSettings::with_endpoint(Endpoint {
+                base_url: base.to_string(),
+                api_key: "secret".into(),
+                model: "m".into(),
+                ..Default::default()
+            })
         }
     }
 

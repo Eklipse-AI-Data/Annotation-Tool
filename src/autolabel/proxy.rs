@@ -1,7 +1,7 @@
-//! Runs CLIProxyAPI as a child process tied to the app's lifetime: started
-//! when the app launches (if enabled in Settings → Auto Label), stopped when
-//! it quits. On Windows the child is put in a kill-on-close Job Object, so it
-//! also dies if the app crashes or is killed from Task Manager.
+//! Runs CLIProxyAPI as a child process of the app. It starts only when the
+//! user clicks Start (Auto Label tab or Settings → Auto Label) and stops on
+//! Stop or when the app quits. On Windows the child is put in a kill-on-close
+//! Job Object, so it also dies if the app crashes or is killed from Task Manager.
 //!
 //! By default the proxy runs from a config file the app writes itself
 //! (`<app home>/cliproxy/config.yaml`, loopback only, one client key taken
@@ -209,6 +209,13 @@ pub fn managed_config_text(host: &str, port: u16, key: &str) -> String {
 
 /// What `start` should launch, or why it can't.
 fn launch_params(s: &AutoLabelSettings) -> Result<LaunchParams, String> {
+    let endpoint = s.endpoint();
+    if !endpoint.local_proxy {
+        return Err(format!(
+            "The endpoint \"{}\" is not a CLIProxyAPI run by this app. Select a local CLIProxyAPI endpoint to start it.",
+            endpoint.label()
+        ));
+    }
     let exe = find_exe(&s.proxy_exe).ok_or_else(|| {
         if s.proxy_exe.trim().is_empty() {
             format!(
@@ -219,8 +226,9 @@ fn launch_params(s: &AutoLabelSettings) -> Result<LaunchParams, String> {
             format!("{} does not exist.", s.proxy_exe.trim())
         }
     })?;
-    let (host, port) =
-        host_port(&s.base_url).ok_or_else(|| format!("Can't read host/port from endpoint URL {}", s.base_url))?;
+    let (host, port) = host_port(&endpoint.base_url)
+        .ok_or_else(|| format!("Can't read host/port from endpoint URL {}", endpoint.base_url))?;
+    let key = endpoint.api_key.trim().to_string();
     let custom = s.proxy_config.trim().trim_matches('"');
     let (config, managed_config) = if custom.is_empty() {
         if !is_loopback(&host) {
@@ -228,7 +236,7 @@ fn launch_params(s: &AutoLabelSettings) -> Result<LaunchParams, String> {
                 "The endpoint URL points to {host}, not this computer. Use http://127.0.0.1:{port}/v1 to let the app run the proxy."
             ));
         }
-        if s.api_key.trim().is_empty() {
+        if key.is_empty() {
             return Err("Set an API key (any value; the app writes it into the proxy config).".into());
         }
         (managed_config_path(), true)
@@ -239,7 +247,7 @@ fn launch_params(s: &AutoLabelSettings) -> Result<LaunchParams, String> {
         }
         (p, false)
     };
-    Ok(LaunchParams { exe, config, managed_config, host, port, key: s.api_key.trim().to_string() })
+    Ok(LaunchParams { exe, config, managed_config, host, port, key })
 }
 
 /// Starts the proxy (or restarts it when its settings changed) and waits until
@@ -372,8 +380,15 @@ pub fn start_codex_login(s: &AutoLabelSettings) -> Result<(), String> {
     let exe = find_exe(&s.proxy_exe).ok_or_else(|| format!("{EXE_NAME} not found. Set its path first."))?;
     let custom = s.proxy_config.trim().trim_matches('"');
     let config = if custom.is_empty() {
-        let (host, port) = host_port(&s.base_url).unwrap_or(("127.0.0.1".into(), 8317));
-        let key = if s.api_key.trim().is_empty() { generate_key() } else { s.api_key.trim().to_string() };
+        // A remote endpoint says nothing about the local proxy: use its defaults.
+        let endpoint = s.endpoint();
+        let local = endpoint.local_proxy.then(|| host_port(&endpoint.base_url)).flatten();
+        let (host, port) = local.unwrap_or(("127.0.0.1".into(), 8317));
+        let key = if endpoint.local_proxy && !endpoint.api_key.trim().is_empty() {
+            endpoint.api_key.trim().to_string()
+        } else {
+            generate_key()
+        };
         let path = managed_config_path();
         std::fs::create_dir_all(proxy_dir()).map_err(|e| e.to_string())?;
         if !path.is_file() {
@@ -503,17 +518,20 @@ mod tests {
     }
 
     #[test]
-    fn launch_needs_loopback_and_key() {
+    fn launch_needs_local_endpoint_loopback_and_key() {
         let dir = std::env::temp_dir().join(format!("al-proxy-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join(EXE_NAME);
         std::fs::write(&exe, b"").unwrap();
         let mut s = AutoLabelSettings { proxy_exe: exe.display().to_string(), ..Default::default() };
         assert!(launch_params(&s).unwrap_err().contains("API key"));
-        s.api_key = "k".into();
+        s.endpoint_mut().api_key = "k".into();
         let p = launch_params(&s).unwrap();
         assert!(p.managed_config && p.port == 8317 && p.host == "127.0.0.1");
-        s.base_url = "https://api.example.com/v1".into();
+        s.endpoint_mut().local_proxy = false;
+        assert!(launch_params(&s).unwrap_err().contains("not a CLIProxyAPI run by this app"));
+        s.endpoint_mut().local_proxy = true;
+        s.endpoint_mut().base_url = "https://api.example.com/v1".into();
         assert!(launch_params(&s).unwrap_err().contains("not this computer"));
         s.proxy_config = dir.join("missing.yaml").display().to_string();
         assert!(launch_params(&s).unwrap_err().contains("does not exist"));

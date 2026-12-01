@@ -55,7 +55,7 @@ fn main() {
             },
         );
 
-        // CLIProxyAPI runs only while the app does (if enabled in Settings).
+        // CLIProxyAPI starts only from its Start button; this stops it on quit.
         ui::autolabel_ui::proxy_install(cx);
 
         // Live-apply the persisted theme (AppState is installed by now).

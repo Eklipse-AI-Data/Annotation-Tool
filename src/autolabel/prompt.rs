@@ -263,15 +263,16 @@ pub fn build_request(
     }));
     parts.push(json!({"type": "image_url", "image_url": {"url": query_data_url, "detail": "high"}}));
 
+    let endpoint = settings.endpoint();
     let mut body = json!({
-        "model": settings.model.trim(),
+        "model": endpoint.model.trim(),
         "messages": [
             {"role": "system", "content": system_prompt(specs)},
             {"role": "user", "content": parts},
         ],
         "stream": false,
     });
-    let effort = settings.reasoning_effort.trim();
+    let effort = endpoint.reasoning_effort.trim();
     if !effort.is_empty() {
         body["reasoning_effort"] = Value::String(effort.to_string());
     }
@@ -281,6 +282,7 @@ pub fn build_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::autolabel::settings::Endpoint;
     use crate::yolo::BBox;
     use std::path::PathBuf;
 
@@ -341,7 +343,11 @@ mod tests {
         let targets = vec![(0, "kill_banner".to_string()), (4, "down_banner".to_string())];
         let mut desc = std::collections::BTreeMap::new();
         desc.insert("down_banner".to_string(), "red text when downed".to_string());
-        let settings = AutoLabelSettings { model: "gpt-test".into(), reasoning_effort: "low".into(), ..Default::default() };
+        let settings = AutoLabelSettings::with_endpoint(Endpoint {
+            model: "gpt-test".into(),
+            reasoning_effort: "low".into(),
+            ..Default::default()
+        });
         let specs = prepare_specs(&root, "wz", &targets, &desc, &settings).unwrap();
         assert_eq!(specs.len(), 2);
         assert_eq!(specs[0].examples.len(), 1);
@@ -360,7 +366,7 @@ mod tests {
         assert!(!text.contains("not_a_target"));
         assert!(body["messages"][0]["content"].as_str().unwrap().contains("\"down_banner\""));
 
-        let no_effort = AutoLabelSettings { model: "m".into(), ..Default::default() };
+        let no_effort = AutoLabelSettings::with_endpoint(Endpoint { model: "m".into(), ..Default::default() });
         assert!(build_request(&no_effort, &specs, &[], "x").get("reasoning_effort").is_none());
 
         // Guide pages go first and are named.
