@@ -1,0 +1,356 @@
+{
+  "pages": [
+    {
+      "file": "page_001.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 1,
+      "classes": [
+        "minimap"
+      ]
+    },
+    {
+      "file": "page_002.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 2,
+      "classes": [
+        "wanted_star"
+      ]
+    },
+    {
+      "file": "page_003.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 3,
+      "classes": [
+        "right_notice"
+      ]
+    },
+    {
+      "file": "page_004.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 4,
+      "classes": [
+        "objective_line"
+      ]
+    },
+    {
+      "file": "page_005.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 5,
+      "classes": [
+        "prompt_in_world"
+      ]
+    },
+    {
+      "file": "page_006.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 6,
+      "classes": [
+        "title_card"
+      ]
+    },
+    {
+      "file": "page_007.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 7,
+      "classes": [
+        "pause_mission_info"
+      ]
+    },
+    {
+      "file": "page_008.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 8,
+      "classes": [
+        "outcome_banner"
+      ]
+    },
+    {
+      "file": "page_009.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 9,
+      "classes": [
+        "autosave_icon"
+      ]
+    },
+    {
+      "file": "page_010.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 10,
+      "classes": [
+        "health_bar"
+      ]
+    },
+    {
+      "file": "page_011.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 11,
+      "classes": [
+        "minimap_info_box"
+      ]
+    },
+    {
+      "file": "page_012.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 12,
+      "classes": [
+        "heat_appearance"
+      ]
+    },
+    {
+      "file": "page_013.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 13,
+      "classes": [
+        "heat_outfit"
+      ]
+    },
+    {
+      "file": "page_014.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 14,
+      "classes": [
+        "heat_vehicle"
+      ]
+    },
+    {
+      "file": "page_015.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 15,
+      "classes": [
+        "heat_weapon"
+      ]
+    },
+    {
+      "file": "page_016.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 16,
+      "classes": [
+        "area_banner"
+      ]
+    },
+    {
+      "file": "page_017.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 17,
+      "classes": [
+        "map_player_marker"
+      ]
+    },
+    {
+      "file": "page_018.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 18,
+      "classes": [
+        "map_name"
+      ]
+    },
+    {
+      "file": "page_019.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 19,
+      "classes": [
+        "chapter_card"
+      ]
+    },
+    {
+      "file": "page_020.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 20,
+      "classes": [
+        "fail_reason"
+      ]
+    },
+    {
+      "file": "page_021.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 21,
+      "classes": [
+        "heat_partner"
+      ]
+    },
+    {
+      "file": "page_022.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 22,
+      "classes": [
+        "heat_cctv"
+      ]
+    },
+    {
+      "file": "page_023.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 23,
+      "classes": [
+        "oxygen_bar"
+      ]
+    },
+    {
+      "file": "page_024.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 24,
+      "classes": [
+        "money_cash_home"
+      ]
+    },
+    {
+      "file": "page_025.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 25,
+      "classes": [
+        "money_buckme"
+      ]
+    },
+    {
+      "file": "page_026.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 26,
+      "classes": [
+        "phone_card"
+      ]
+    },
+    {
+      "file": "page_027.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 27,
+      "classes": [
+        "time_card"
+      ]
+    },
+    {
+      "file": "page_028.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 28,
+      "classes": [
+        "subtitle_line"
+      ]
+    },
+    {
+      "file": "page_029.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 29,
+      "classes": [
+        "letterbox"
+      ]
+    },
+    {
+      "file": "page_030.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 30,
+      "classes": [
+        "story_complete"
+      ]
+    },
+    {
+      "file": "page_031.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 31,
+      "classes": [
+        "race_card"
+      ]
+    },
+    {
+      "file": "page_032.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 32,
+      "classes": [
+        "race_countdown"
+      ]
+    },
+    {
+      "file": "page_033.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 33,
+      "classes": [
+        "race_hud"
+      ]
+    },
+    {
+      "file": "page_034.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 34,
+      "classes": [
+        "race_banner"
+      ]
+    },
+    {
+      "file": "page_035.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 35,
+      "classes": [
+        "pause_menu"
+      ]
+    },
+    {
+      "file": "page_036.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 36,
+      "classes": [
+        "map_index_bar"
+      ]
+    },
+    {
+      "file": "page_037.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 37,
+      "classes": [
+        "map_tooltip"
+      ]
+    },
+    {
+      "file": "page_038.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 38,
+      "classes": [
+        "phone_screen"
+      ]
+    },
+    {
+      "file": "page_039.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 39,
+      "classes": [
+        "weapon_wheel"
+      ]
+    },
+    {
+      "file": "page_040.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 40,
+      "classes": [
+        "ps5_trophy_box"
+      ]
+    },
+    {
+      "file": "page_041.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 41,
+      "classes": [
+        "xbox_achievement_box"
+      ]
+    },
+    {
+      "file": "page_042.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 42,
+      "classes": [
+        "ammo_counter"
+      ]
+    },
+    {
+      "file": "page_043.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 43,
+      "classes": [
+        "stat_card"
+      ]
+    },
+    {
+      "file": "page_044.png",
+      "source": "GTA_VI_HUD44_autolabel_guide.pdf",
+      "page": 44,
+      "classes": [
+        "prompt_timed"
+      ]
+    }
+  ]
+}
