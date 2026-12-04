@@ -1,0 +1,82 @@
+{
+  "source": "E:\\gta stuff\\gta_6_bounding\\export\\20261202-1356\\review\\heat_weapon\\nickeh30__2940428084__s34190__t000822.5.jpg",
+  "boxes": [
+    {
+      "class": "minimap",
+      "x_center": 0.0955,
+      "y_center": 0.896,
+      "w": 0.159,
+      "h": 0.158
+    },
+    {
+      "class": "health_bar",
+      "x_center": 0.08,
+      "y_center": 0.033,
+      "w": 0.128,
+      "h": 0.022
+    },
+    {
+      "class": "wanted_star",
+      "x_center": 0.8995,
+      "y_center": 0.04,
+      "w": 0.015,
+      "h": 0.028
+    },
+    {
+      "class": "wanted_star",
+      "x_center": 0.9185,
+      "y_center": 0.04,
+      "w": 0.015,
+      "h": 0.028
+    },
+    {
+      "class": "wanted_star",
+      "x_center": 0.937,
+      "y_center": 0.04,
+      "w": 0.014,
+      "h": 0.028
+    },
+    {
+      "class": "wanted_star",
+      "x_center": 0.9555,
+      "y_center": 0.04,
+      "w": 0.015,
+      "h": 0.028
+    },
+    {
+      "class": "wanted_star",
+      "x_center": 0.9745,
+      "y_center": 0.04,
+      "w": 0.015,
+      "h": 0.028
+    },
+    {
+      "class": "heat_outfit",
+      "x_center": 0.9405,
+      "y_center": 0.0735,
+      "w": 0.015,
+      "h": 0.027
+    },
+    {
+      "class": "heat_appearance",
+      "x_center": 0.958,
+      "y_center": 0.0735,
+      "w": 0.014,
+      "h": 0.027
+    },
+    {
+      "class": "heat_weapon",
+      "x_center": 0.976,
+      "y_center": 0.0735,
+      "w": 0.014,
+      "h": 0.027
+    },
+    {
+      "class": "ammo_counter",
+      "x_center": 0.9465,
+      "y_center": 0.1325,
+      "w": 0.073,
+      "h": 0.071
+    }
+  ]
+}

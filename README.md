@@ -116,8 +116,11 @@ Workflow:
   or annotated screenshots). Pages are rendered with Windows' built-in PDF renderer; the
   model then tags which classes each page explains (one small request per page) and fills
   any empty class hint from it. Pages that explain nothing (title, tables, blank) are
-  dropped. From then on every request includes the guide page(s) for the target classes.
-  Stored in `data/examples/<preset>/guide/`; **Add more pages…** / **Remove** manage it.
+  dropped. From then on every request includes the guide page(s) for the target classes:
+  each target class gets its most focused page, so with many targets every request carries
+  many pages (the batch confirmation warns above 8). Label a few classes per run to keep
+  requests small. Stored in `data/examples/<preset>/guide/`; **Add more pages…** /
+  **Remove** manage it.
 - **Examples & hints** — per class, **Pick from folder** adds frames you already labeled
   that contain the class (spread across the folder, up to "Examples per class"); **Add
   current** adds the open image as labeled (an image with none of that class's boxes is a

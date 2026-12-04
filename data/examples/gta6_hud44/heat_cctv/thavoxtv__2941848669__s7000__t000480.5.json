@@ -1,0 +1,89 @@
+{
+  "source": "E:\\gta stuff\\gta_6_bounding\\export\\20261202-1356\\review\\heat_weapon\\thavoxtv__2941848669__s7000__t000480.5.jpg",
+  "boxes": [
+    {
+      "class": "minimap",
+      "x_center": 0.095,
+      "y_center": 0.8955,
+      "w": 0.156,
+      "h": 0.157
+    },
+    {
+      "class": "wanted_star",
+      "x_center": 0.9555,
+      "y_center": 0.04,
+      "w": 0.013,
+      "h": 0.022
+    },
+    {
+      "class": "wanted_star",
+      "x_center": 0.974,
+      "y_center": 0.041,
+      "w": 0.014,
+      "h": 0.024
+    },
+    {
+      "class": "heat_cctv",
+      "x_center": 0.9222368032485402,
+      "y_center": 0.07465493622092553,
+      "w": 0.015,
+      "h": 0.026
+    },
+    {
+      "class": "heat_partner",
+      "x_center": 0.94,
+      "y_center": 0.074,
+      "w": 0.014,
+      "h": 0.026
+    },
+    {
+      "class": "heat_appearance",
+      "x_center": 0.957,
+      "y_center": 0.074,
+      "w": 0.014,
+      "h": 0.026
+    },
+    {
+      "class": "heat_weapon",
+      "x_center": 0.975,
+      "y_center": 0.074,
+      "w": 0.014,
+      "h": 0.026
+    },
+    {
+      "class": "ammo_counter",
+      "x_center": 0.942,
+      "y_center": 0.1365,
+      "w": 0.08,
+      "h": 0.079
+    },
+    {
+      "class": "money_buckme",
+      "x_center": 0.942,
+      "y_center": 0.1985,
+      "w": 0.08,
+      "h": 0.031
+    },
+    {
+      "class": "money_cash_home",
+      "x_center": 0.942,
+      "y_center": 0.234,
+      "w": 0.08,
+      "h": 0.034
+    },
+    {
+      "class": "prompt_in_world",
+      "x_center": 0.651,
+      "y_center": 0.6925,
+      "w": 0.146,
+      "h": 0.031
+    },
+    {
+      "class": "health_bar",
+      "x_center": 0.08,
+      "y_center": 0.0435,
+      "w": 0.128,
+      "h": 0.025
+    }
+  ]
+}

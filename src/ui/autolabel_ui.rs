@@ -1159,6 +1159,12 @@ impl Workspace {
         if example_total == 0 {
             message += "\n\n⚠ No example images for these classes — results will be much less accurate. Add a few examples first.";
         }
+        let guide_pages = self.autolabel.guide.pages_for_targets(&target_names).len();
+        if guide_pages > guide::PAGES_WARN {
+            message += &format!(
+                "\n\n⚠ Every request carries {guide_pages} guide pages (one per target class), so each image costs much more. Tick fewer classes per run to keep requests small."
+            );
+        }
         if previously_empty > 0 {
             message += &format!("\n\n{previously_empty} image(s) where the model found nothing before are skipped.");
         }

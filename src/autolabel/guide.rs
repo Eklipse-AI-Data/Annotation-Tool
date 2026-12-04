@@ -21,9 +21,14 @@ pub const DIR: &str = "guide";
 const INDEX: &str = "guide.json";
 /// Pages are rendered this wide (px); prompts downscale them to `max_side`.
 const RENDER_WIDTH: u32 = 1600;
-/// Guide pages sent per class / per request at most.
+/// Guide pages sent per class at most. Extra pages (beyond each class's
+/// first) are added only while the request holds fewer than
+/// [`EXTRA_PAGES_BUDGET`] pages.
 pub const MAX_PAGES_PER_CLASS: usize = 2;
-pub const MAX_PAGES_PER_REQUEST: usize = 4;
+pub const EXTRA_PAGES_BUDGET: usize = 4;
+/// Above this many guide pages per request, the UI warns that requests get
+/// heavy and suggests fewer target classes per run.
+pub const PAGES_WARN: usize = 8;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct GuidePage {
@@ -65,17 +70,32 @@ impl Guide {
         self.pages.iter().filter(|p| p.classes.iter().any(|c| c == class)).collect()
     }
 
-    /// Pages to send for these target classes: up to
-    /// [`MAX_PAGES_PER_CLASS`] per class, each page once, at most
-    /// [`MAX_PAGES_PER_REQUEST`] in total. Prefers pages about fewer classes
-    /// (more focused).
+    /// Pages to send for these target classes. Every class that has a page
+    /// gets its most focused one (pages about fewer classes win), so no
+    /// target loses its page. Then a second page per class (up to
+    /// [`MAX_PAGES_PER_CLASS`]) is added while the total is below
+    /// [`EXTRA_PAGES_BUDGET`]. Each page is sent once.
     pub fn pages_for_targets(&self, targets: &[String]) -> Vec<&GuidePage> {
-        let mut chosen: Vec<&GuidePage> = Vec::new();
-        for class in targets {
+        let ranked = |class: &str| {
             let mut pages = self.pages_for(class);
             pages.sort_by_key(|p| p.classes.len());
-            for page in pages.into_iter().take(MAX_PAGES_PER_CLASS) {
-                if chosen.len() < MAX_PAGES_PER_REQUEST && !chosen.iter().any(|c| c.file == page.file) {
+            pages
+        };
+        let mut chosen: Vec<&GuidePage> = Vec::new();
+        for class in targets {
+            if chosen.iter().any(|p| p.classes.iter().any(|c| c == class)) {
+                continue;
+            }
+            if let Some(page) = ranked(class).into_iter().next() {
+                chosen.push(page);
+            }
+        }
+        for class in targets {
+            for page in ranked(class).into_iter().take(MAX_PAGES_PER_CLASS) {
+                if chosen.len() >= EXTRA_PAGES_BUDGET {
+                    return chosen;
+                }
+                if !chosen.iter().any(|c| c.file == page.file) {
                     chosen.push(page);
                 }
             }
@@ -282,8 +302,25 @@ mod tests {
             ],
         };
         let chosen: Vec<&str> = g.pages_for_targets(&["a".into(), "b".into()]).iter().map(|p| p.file.as_str()).collect();
-        assert_eq!(chosen, vec!["p2.png", "p4.png", "p3.png"]);
+        assert_eq!(chosen, vec!["p2.png", "p3.png", "p4.png"]);
         assert!(g.pages_for_targets(&["zzz".into()]).is_empty());
+    }
+
+    #[test]
+    fn every_target_keeps_its_page_past_the_budget() {
+        let names: Vec<String> = (0..45).map(|i| format!("c{i}")).collect();
+        let g = Guide { pages: names.iter().enumerate().map(|(i, n)| page(&format!("p{i}.png"), &[n])).collect() };
+        let chosen = g.pages_for_targets(&names);
+        assert_eq!(chosen.len(), 45);
+        assert_eq!(chosen[44].file, "p44.png");
+    }
+
+    #[test]
+    fn shared_page_covers_both_classes() {
+        let g = Guide { pages: vec![page("ab.png", &["a", "b"]), page("b.png", &["b"])] };
+        let chosen: Vec<&str> = g.pages_for_targets(&["a".into(), "b".into()]).iter().map(|p| p.file.as_str()).collect();
+        // "b" is already explained by ab.png; b.png only joins as an extra page.
+        assert_eq!(chosen, vec!["ab.png", "b.png"]);
     }
 
     #[test]
