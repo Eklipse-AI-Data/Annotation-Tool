@@ -114,6 +114,17 @@ impl Transform {
             ),
         )
     }
+
+    /// The transform that puts the normalized image point `focus` at the
+    /// view center, as far as the image edges allow.
+    pub fn centered_on(dims: (u32, u32), view: Size<Pixels>, zoom: f64, (fx, fy): (f64, f64)) -> Self {
+        let scale = Self::compute(dims, view, zoom, Point::default()).scale;
+        let wanted = Point {
+            x: view.width / 2.0 - px((fx * dims.0 as f64 * scale) as f32),
+            y: view.height / 2.0 - px((fy * dims.1 as f64 * scale) as f32),
+        };
+        Self::compute(dims, view, zoom, wanted)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -191,6 +202,10 @@ pub struct Canvas {
     pub gesture: Gesture,
     pub hover: Option<Point<Pixels>>,
     pub pan: Point<Pixels>,
+    /// Normalized image point (0..1, 0..1) to center in the view once the
+    /// requested image's size is known. Set while zoomed in, so the next
+    /// image opens on the same region instead of the top-left corner.
+    pending_focus: Option<(f64, f64)>,
 }
 
 impl Canvas {
@@ -203,6 +218,7 @@ impl Canvas {
             gesture: Gesture::None,
             hover: None,
             pan: Point::default(),
+            pending_focus: None,
         }
     }
 
@@ -215,9 +231,52 @@ impl Canvas {
         )
     }
 
+    /// The normalized image point at the view center while zoomed in (the
+    /// image overflows the view), else `None`. While the next image is still
+    /// loading, the focus it is waiting for carries over.
+    pub fn view_focus(&self, state: &AppState) -> Option<(f64, f64)> {
+        let Some(dims) = state.current_image_size else {
+            return self.pending_focus;
+        };
+        let t = self.transform(state);
+        if !t.overflows.0 && !t.overflows.1 {
+            return None;
+        }
+        let center = Point {
+            x: self.view_size.width / 2.0,
+            y: self.view_size.height / 2.0,
+        };
+        let (x, y) = t.to_image(center);
+        Some((
+            (x / dims.0 as f64).clamp(0.0, 1.0),
+            (y / dims.1 as f64).clamp(0.0, 1.0),
+        ))
+    }
+
+    /// Pan for showing `dims`: centers the pending focus point (clamped to
+    /// the image edges), or the top-left origin without one.
+    fn take_focus_pan(&mut self, dims: (u32, u32), zoom: f64) -> Point<Pixels> {
+        match self.pending_focus.take() {
+            Some(focus) => Transform::centered_on(dims, self.view_size, zoom, focus).origin,
+            None => Point::default(),
+        }
+    }
+
+    /// Stores the clamped origin as the pan. An unclamped pan let a drag
+    /// past the image edge build up slack that the next drag back had to
+    /// use up before the image moved.
+    fn clamp_pan(&mut self, state: &AppState) {
+        if state.current_image_size.is_some() {
+            self.pan = self.transform(state).origin;
+        }
+    }
+
     /// Requests an image: cache hit → immediate; otherwise decode in the
-    /// background. Updates `AppState.current_image_size` and resets pan.
-    pub fn request_image(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    /// background. Updates `AppState.current_image_size`. `focus` (see
+    /// [`Canvas::view_focus`]) keeps the zoomed region; `None` shows the
+    /// top-left corner.
+    pub fn request_image(&mut self, path: PathBuf, focus: Option<(f64, f64)>, cx: &mut Context<Self>) {
+        self.pending_focus = focus;
         if self.load.is_loading(&path) {
             return;
         }
@@ -226,10 +285,10 @@ impl Canvas {
             // Anything still queued for the previous image is now moot.
             crate::images::Lane::Current.supersede();
             let size = hit.size(0);
+            let dims = (size.width.0 as u32, size.height.0 as u32);
             self.load = ImageLoad::Ready { image: hit };
-            self.pan = Point::default();
-            app_state_mut(cx).current_image_size =
-                Some((size.width.0 as u32, size.height.0 as u32));
+            self.pan = self.take_focus_pan(dims, app_state(cx).zoom_factor);
+            app_state_mut(cx).current_image_size = Some(dims);
             cx.notify();
             cx.emit(CanvasChanged);
             return;
@@ -251,9 +310,11 @@ impl Canvas {
                 Ok((image, dims)) => {
                     crate::images::ImageStore::cache_full(cx, &path, image.clone());
                     canvas.load = ImageLoad::Ready { image };
+                    canvas.pan = canvas.take_focus_pan(dims, app_state(cx).zoom_factor);
                     app_state_mut(cx).current_image_size = Some(dims);
                 }
                 Err(error) => {
+                    canvas.pending_focus = None;
                     canvas.load = ImageLoad::Failed { path, error };
                     app_state_mut(cx).current_image_size = None;
                 }
@@ -270,6 +331,7 @@ impl Canvas {
         crate::images::Lane::Current.supersede();
         self.load = ImageLoad::Empty;
         self.gesture = Gesture::None;
+        self.pending_focus = None;
         cx.notify();
     }
 
@@ -406,6 +468,7 @@ impl Canvas {
                     x: self.pan.x + dx,
                     y: self.pan.y + dy,
                 };
+                self.clamp_pan(app_state(cx));
                 self.gesture = Gesture::Panning { last: pos };
                 cx.notify();
             }
@@ -609,7 +672,8 @@ impl Canvas {
         if dy == 0.0 {
             return;
         }
-        let multiplier = if dy < 0.0 { 1.1 } else { 1.0 / 1.1 };
+        // Wheel up (positive delta) zooms in, wheel down zooms out.
+        let multiplier = if dy > 0.0 { 1.1 } else { 1.0 / 1.1 };
         self.zoom_at(pos, multiplier, cx);
     }
 
@@ -635,6 +699,7 @@ impl Canvas {
         if after.overflows.1 {
             self.pan.y = desired_origin.y;
         }
+        self.clamp_pan(app_state(cx));
         cx.notify();
         cx.emit(CanvasChanged);
     }
@@ -940,11 +1005,8 @@ impl Element for CanvasElement {
 
         // --- Boxes ---
         let selected = app_state(cx).selected_indices.clone();
-        let stroke_box = |window: &mut Window, p1: Point<Pixels>, p2: Point<Pixels>, color: Hsla, width: f32, dash: Option<(f32, f32)>| {
+        let stroke_box = |window: &mut Window, p1: Point<Pixels>, p2: Point<Pixels>, color: Hsla, width: f32| {
             let mut builder = PathBuilder::stroke(px(width));
-            if let Some((a, b)) = dash {
-                builder = builder.dash_array(&[px(a), px(b)]);
-            }
             builder.move_to(p1);
             builder.line_to(Point { x: p2.x, y: p1.y });
             builder.line_to(p2);
@@ -954,6 +1016,7 @@ impl Element for CanvasElement {
                 window.paint_path(path, color);
             }
         };
+        let halo = theme.rgba(0x000000, 0.6);
 
         for (i, b) in boxes_snapshot.iter().enumerate() {
             let (x1, y1, x2, y2) = b.denormalized(iw, ih);
@@ -963,7 +1026,10 @@ impl Element for CanvasElement {
             let (color, name) = class_color(b.class_id);
             let stroke_color = if is_selected { theme.rgb(theme.selected_box) } else { color };
             let width = if is_selected { 3.0 } else { 2.0 };
-            stroke_box(window, p1, p2, stroke_color, width, None);
+            // Dark halo under the colored stroke keeps the box visible on
+            // image regions of a similar color.
+            stroke_box(window, p1, p2, halo, width + 2.0);
+            stroke_box(window, p1, p2, stroke_color, width);
 
             // Handles: 6px squares on selected boxes with a bg halo.
             if is_selected {
@@ -988,7 +1054,7 @@ impl Element for CanvasElement {
 
             // Label chip.
             if show_labels && iw > 0.0 {
-                paint_label(window, cx, theme, p1, &name, color);
+                paint_label(window, cx, bounds.origin.y, p1, &name, color);
             }
         }
 
@@ -998,9 +1064,9 @@ impl Element for CanvasElement {
             let p1 = t.to_view(x1, y1);
             let p2 = t.to_view(x2, y2);
             let (_, name) = class_color(b.class_id);
-            stroke_box(window, p1, p2, theme.rgb(theme.info), 2.0, Some((6.0, 4.0)));
+            paint_dashed_rect(window, p1, p2, 2.0, (6.0, 4.0), theme.rgb(theme.info));
             if show_labels {
-                paint_label(window, cx, theme, p1, &format!("{name} ({preview_tag})"), theme.rgb(theme.info));
+                paint_label(window, cx, bounds.origin.y, p1, &format!("{name} ({preview_tag})"), theme.rgb(theme.info));
             }
         }
 
@@ -1014,31 +1080,18 @@ impl Element for CanvasElement {
                 x: start.x.max(cur.x) + bounds.origin.x,
                 y: start.y.max(cur.y) + bounds.origin.y,
             };
-            stroke_box(window, p1, p2, theme.rgb(theme.selected_box), 2.0, Some((4.0, 4.0)));
+            paint_dashed_rect(window, p1, p2, 2.0, (4.0, 4.0), theme.rgb(theme.selected_box));
         }
 
         // --- Crosshair ---
         if let Some(hover) = hover {
-            let (mut ch_color, _dash) = parse_crosshair_config(&crosshair_color, crosshair_dash, theme);
-            // gpui 0.2.2 silently drops dash_array paths, so the dashed
-            // crosshair becomes a semi-transparent solid line instead.
-            ch_color.a *= 0.7;
+            let (ch_color, dash) = parse_crosshair_config(&crosshair_color, crosshair_dash, theme);
             let x0 = bounds.origin.x;
             let y0 = bounds.origin.y;
-            let w = bounds.size.width;
-            let h = bounds.size.height;
-            let mut h_line = PathBuilder::stroke(px(1.0));
-            h_line.move_to(Point { x: x0, y: hover.y });
-            h_line.line_to(Point { x: x0 + w, y: hover.y });
-            if let Ok(p) = h_line.build() {
-                window.paint_path(p, ch_color);
-            }
-            let mut v_line = PathBuilder::stroke(px(1.0));
-            v_line.move_to(Point { x: hover.x, y: y0 });
-            v_line.line_to(Point { x: hover.x, y: y0 + h });
-            if let Ok(p) = v_line.build() {
-                window.paint_path(p, ch_color);
-            }
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            paint_dashed_line(window, Point { x: x0, y: hover.y }, w, true, 1.0, dash, ch_color);
+            paint_dashed_line(window, Point { x: hover.x, y: y0 }, h, false, 1.0, dash, ch_color);
         }
     }
 }
@@ -1058,14 +1111,57 @@ fn parse_crosshair_config(hex: &str, dash: (f32, f32), theme: &crate::ui::theme:
     (color, dash)
 }
 
-/// Paints a box label: rounded dark chip + colored bold text at (p1.x, y1-15),
-/// flipping below the box top edge when it would clip above the canvas.
-fn paint_label(window: &mut Window, cx: &mut App, theme: &crate::ui::theme::Theme, p1: Point<Pixels>, text: &str, color: Hsla) {
+/// Paints an axis-aligned dashed line of `length` px from `start` as quads.
+/// gpui 0.2.2 silently drops `PathBuilder::dash_array` paths, so dashes are
+/// filled rectangles instead. `off <= 0` paints a solid line.
+fn paint_dashed_line(
+    window: &mut Window,
+    start: Point<Pixels>,
+    length: f32,
+    horizontal: bool,
+    width: f32,
+    (on, off): (f32, f32),
+    color: Hsla,
+) {
+    let (on, step) = if off <= 0.0 { (length, length.max(1.0)) } else { (on.max(1.0), on.max(1.0) + off) };
+    let half = width / 2.0;
+    let mut t = 0.0;
+    while t < length {
+        let seg = on.min(length - t);
+        let bounds = if horizontal {
+            Bounds::new(Point { x: start.x + px(t), y: start.y - px(half) }, size(px(seg), px(width)))
+        } else {
+            Bounds::new(Point { x: start.x - px(half), y: start.y + px(t) }, size(px(width), px(seg)))
+        };
+        window.paint_quad(gpui::fill(bounds, color));
+        t += step;
+    }
+}
+
+/// Dashed rectangle outline between two opposite corners (any order).
+fn paint_dashed_rect(window: &mut Window, a: Point<Pixels>, b: Point<Pixels>, width: f32, dash: (f32, f32), color: Hsla) {
+    let (l, r) = (a.x.min(b.x), a.x.max(b.x));
+    let (t, bt) = (a.y.min(b.y), a.y.max(b.y));
+    let (w, h) = (f32::from(r - l), f32::from(bt - t));
+    paint_dashed_line(window, Point { x: l, y: t }, w, true, width, dash, color);
+    paint_dashed_line(window, Point { x: l, y: bt }, w, true, width, dash, color);
+    paint_dashed_line(window, Point { x: l, y: t }, h, false, width, dash, color);
+    paint_dashed_line(window, Point { x: r, y: t }, h, false, width, dash, color);
+}
+
+/// Paints a box label: a chip filled with the class color, holding black
+/// or white bold text (whichever contrasts more), at (p1.x, y1-17). Flips
+/// below the box top edge when it would clip above the canvas (`top`, in
+/// the same client coordinates as `p1`).
+fn paint_label(window: &mut Window, cx: &mut App, top: Pixels, p1: Point<Pixels>, text: &str, color: Hsla) {
+    let rgba = color.to_rgb();
+    let luminance = 0.2126 * rgba.r + 0.7152 * rgba.g + 0.0722 * rgba.b;
+    let text_color: Hsla = if luminance > 0.45 { gpui::black() } else { gpui::white() };
     let style = window.text_style();
     let mut run = TextRun {
         len: text.len(),
         font: style.font(),
-        color,
+        color: text_color,
         background_color: None,
         underline: None,
         strikethrough: None,
@@ -1077,7 +1173,7 @@ fn paint_label(window: &mut Window, cx: &mut App, theme: &crate::ui::theme::Them
     let text_h = px(14.0);
     let pad = px(4.0);
     let y = p1.y - px(17.0);
-    let y = if f32::from(y) < 0.0 { p1.y + px(4.0) } else { y };
+    let y = if y < top { p1.y + px(4.0) } else { y };
     let chip = Bounds::new(
         Point { x: p1.x, y },
         size(text_w + pad * 2.0, text_h),
@@ -1085,10 +1181,45 @@ fn paint_label(window: &mut Window, cx: &mut App, theme: &crate::ui::theme::Them
     window.paint_quad(quad(
         chip,
         gpui::Corners::from(px(3.)),
-        theme.rgba(0x000000, 0.55),
-        gpui::Edges::from(px(0.)),
-        gpui::transparent_black(),
+        color,
+        gpui::Edges::from(px(1.)),
+        gpui::black().opacity(0.6),
         gpui::BorderStyle::Solid,
     ));
     let _ = line.paint(Point { x: chip.origin.x + pad, y: chip.origin.y + px(0.5) }, text_h, window, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn center_image_point(t: &Transform, view: Size<Pixels>) -> (f64, f64) {
+        t.to_image(Point { x: view.width / 2.0, y: view.height / 2.0 })
+    }
+
+    #[test]
+    fn zoomed_focus_carries_to_a_different_size_image() {
+        let view = size(px(800.), px(600.));
+        // Zoomed 4x into 1920x1080, centered on image point (1500, 300).
+        let first = Transform::centered_on((1920, 1080), view, 4.0, (1500.0 / 1920.0, 300.0 / 1080.0));
+        let (x, y) = center_image_point(&first, view);
+        assert!((x - 1500.0).abs() < 1.0 && (y - 300.0).abs() < 1.0, "{x},{y}");
+        // Same normalized point on a 1280x720 image.
+        let next = Transform::centered_on((1280, 720), view, 4.0, (x / 1920.0, y / 1080.0));
+        let (nx, ny) = center_image_point(&next, view);
+        assert!((nx - 1000.0).abs() < 1.0 && (ny - 200.0).abs() < 1.0, "{nx},{ny}");
+    }
+
+    #[test]
+    fn focus_near_an_edge_clamps_to_the_image() {
+        let view = size(px(800.), px(600.));
+        let t = Transform::centered_on((1920, 1080), view, 4.0, (1.0, 0.0));
+        let img = t.image_bounds((1920, 1080));
+        // Right and top edges sit on the view edges: no empty margin.
+        assert!((f32::from(img.right()) - 800.0).abs() < 0.5);
+        assert_eq!(f32::from(img.top()), 0.0);
+        // Not zoomed: the image stays centered whatever the focus.
+        let fit = Transform::centered_on((1920, 1080), view, 1.0, (1.0, 0.0));
+        assert_eq!(fit.origin, Transform::compute((1920, 1080), view, 1.0, Point::default()).origin);
+    }
 }

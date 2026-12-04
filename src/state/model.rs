@@ -65,8 +65,12 @@ pub struct AppState {
     pub current_class_index: i64,
 
     // Filter state
-    /// Indices into `classes` matching the current search text.
+    /// Indices into `classes` matching the current search text, pinned
+    /// classes first (see [`AppState::filter_classes`]).
     pub filtered_classes: Vec<usize>,
+    /// Names of the classes pinned to the top of the class lists. Names,
+    /// not ids, so a pin follows its class through reorders and presets.
+    pub pinned_classes: Vec<String>,
     pub class_counts: HashMap<i64, usize>,
     pub class_counts_loading: bool,
     pub class_counts_error: Option<String>,
@@ -99,6 +103,11 @@ impl AppState {
             .to_string();
         // Labels always live next to the images (no separate output folder).
         let output_dir = image_dir.clone();
+        let pinned_classes = session
+            .get("pinned_classes")
+            .and_then(Value::as_array)
+            .map(|names| names.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
 
         let mut state = Self {
             current_theme_name: session
@@ -138,6 +147,7 @@ impl AppState {
             preview_slot: None,
             current_class_index: -1,
             filtered_classes: Vec::new(),
+            pinned_classes,
             class_counts: HashMap::new(),
             class_counts_loading: false,
             class_counts_error: None,
@@ -150,7 +160,7 @@ impl AppState {
             presets: BTreeMap::new(),
             recent_projects: Vec::new(),
         };
-        state.filtered_classes = (0..state.classes.len()).collect();
+        state.filter_classes("");
         state.recent_projects = session::parse_recent(&state.session);
         state.load_scoped_presets();
         state
@@ -356,6 +366,10 @@ impl AppState {
         state.insert("show_left_sidebar".into(), Value::Bool(self.show_left_sidebar));
         state.insert("show_filmstrip".into(), Value::Bool(self.show_filmstrip));
         state.insert("theme_name".into(), Value::String(self.current_theme_name.clone()));
+        state.insert(
+            "pinned_classes".into(),
+            Value::Array(self.pinned_classes.iter().cloned().map(Value::String).collect()),
+        );
         if let Some(Value::Object(presets)) = self.session.get("box_presets_by_scope") {
             state.insert(
                 "box_presets_by_scope".into(),
@@ -464,6 +478,34 @@ impl AppState {
             return None;
         }
         self.classes.get(self.current_class_index as usize)
+    }
+
+    pub fn is_pinned(&self, name: &str) -> bool {
+        self.pinned_classes.iter().any(|n| n == name)
+    }
+
+    pub fn toggle_pinned(&mut self, name: &str) {
+        if let Some(ix) = self.pinned_classes.iter().position(|n| n == name) {
+            self.pinned_classes.remove(ix);
+        } else {
+            self.pinned_classes.push(name.to_string());
+        }
+    }
+
+    /// Indices into `classes` whose name contains `query` (case-insensitive),
+    /// pinned classes first; class order is kept within each group.
+    pub fn matching_classes(&self, query: &str) -> Vec<usize> {
+        let query = query.trim().to_lowercase();
+        let (mut pinned, rest): (Vec<usize>, Vec<usize>) = (0..self.classes.len())
+            .filter(|&ix| query.is_empty() || self.classes[ix].name.to_lowercase().contains(&query))
+            .partition(|&ix| self.is_pinned(&self.classes[ix].name));
+        pinned.extend(rest);
+        pinned
+    }
+
+    /// Recomputes `filtered_classes` for the class-list search `query`.
+    pub fn filter_classes(&mut self, query: &str) {
+        self.filtered_classes = self.matching_classes(query);
     }
 
     pub fn add_to_recent_projects(&mut self, name: Option<&str>) {
@@ -703,6 +745,7 @@ mod tests {
             preview_slot: None,
             current_class_index: -1,
             filtered_classes: vec![],
+            pinned_classes: vec![],
             class_counts: HashMap::new(),
             class_counts_loading: false,
             class_counts_error: None,
@@ -754,6 +797,7 @@ mod tests {
             preview_slot: None,
             current_class_index: -1,
             filtered_classes: vec![],
+            pinned_classes: vec![],
             class_counts: HashMap::new(),
             class_counts_loading: false,
             class_counts_error: None,
@@ -766,6 +810,25 @@ mod tests {
             presets: BTreeMap::new(),
             recent_projects: vec![],
         }
+    }
+
+    #[test]
+    fn matching_classes_puts_pins_first_and_filters() {
+        let mut state = test_state();
+        state.classes = ["enemy", "ally", "Enemy_head", "weapon"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| Class { id: i as i64 * 2, name: n.to_string(), color_hex: String::new(), color: (0, 0, 0), default_w: 1.0, default_h: 1.0 })
+            .collect();
+        assert_eq!(state.matching_classes(""), vec![0, 1, 2, 3]);
+        state.toggle_pinned("weapon");
+        state.toggle_pinned("Enemy_head");
+        // Pinned keep class order among themselves, then the rest.
+        assert_eq!(state.matching_classes(""), vec![2, 3, 0, 1]);
+        assert_eq!(state.matching_classes(" ENEMY "), vec![2, 0]);
+        assert_eq!(state.matching_classes("zzz"), Vec::<usize>::new());
+        state.toggle_pinned("weapon");
+        assert_eq!(state.matching_classes(""), vec![2, 0, 1, 3]);
     }
 
     struct CountFolder(PathBuf);

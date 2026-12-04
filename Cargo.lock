@@ -71,13 +71,14 @@ dependencies = [
 
 [[package]]
 name = "annotation-tool"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "base64",
  "chrono",
  "gpui",
  "image",
+ "jpeg-decoder",
  "rfd",
  "serde",
  "serde_json",
@@ -87,6 +88,8 @@ dependencies = [
  "ureq",
  "windows 0.61.3",
  "windows-sys 0.61.2",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2898,6 +2901,15 @@ checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
 dependencies = [
  "getrandom 0.4.3",
  "libc",
+]
+
+[[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+dependencies = [
+ "rayon",
 ]
 
 [[package]]

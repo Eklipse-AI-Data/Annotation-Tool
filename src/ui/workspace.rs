@@ -35,11 +35,11 @@ pub struct Toast {
 }
 
 /// The Ctrl+1..9 preset key: a *tap* applies the slot, a *hold* (longer
-/// than `PRESET_HOLD_MS`) previews it until Ctrl is released.
+/// than `PRESET_HOLD_MS`) previews it until Ctrl is released. A tap ends
+/// when either key goes up first.
 ///
 /// ```text
-///   Idle ──ctrl+digit down──▶ Pressed{slot,ticket} ──digit up──▶ Idle (apply)
-///                               │  └──ctrl up──▶ Idle (nothing)
+///   Idle ──ctrl+digit down──▶ Pressed{slot,ticket} ──digit up / ctrl up──▶ Idle (apply)
 ///                               └─hold timer(ticket)──▶ Previewing{slot} ──ctrl up──▶ Idle (hide)
 /// ```
 /// `ticket` ties the hold timer to the press that started it, so a timer
@@ -85,6 +85,11 @@ pub struct Workspace {
     pub filmstrip: Entity<Filmstrip>,
     pub focus: FocusHandle,
     pub class_search: Entity<Entry>,
+    /// Search field of the Edit Class (Ctrl+E) dialog.
+    pub edit_class_search: Entity<Entry>,
+    /// Highlighted row of the Edit Class dialog (index into its matches).
+    pub edit_class_cursor: usize,
+    pub edit_class_scroll: UniformListScrollHandle,
     pub class_list_scroll: UniformListScrollHandle,
     pub file_list_scroll: UniformListScrollHandle,
     pub box_list_scroll: UniformListScrollHandle,
@@ -149,12 +154,19 @@ impl Workspace {
             }));
             entry
         });
+        let edit_class_search = cx.new(|cx| Entry::new("Search classes…", cx));
 
         install_app_state(cx, state);
 
         // Refresh class filtering whenever the search text changes.
         cx.subscribe(&class_search, |ws: &mut Workspace, _entry, _event: &super::entry::EntryChanged, cx| {
             ws.apply_class_search(cx);
+        })
+        .detach();
+        cx.subscribe(&edit_class_search, |ws: &mut Workspace, _entry, _event: &super::entry::EntryChanged, cx| {
+            ws.edit_class_cursor = 0;
+            ws.edit_class_scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+            cx.notify();
         })
         .detach();
 
@@ -177,6 +189,9 @@ impl Workspace {
             filmstrip,
             focus: cx.focus_handle(),
             class_search,
+            edit_class_search,
+            edit_class_cursor: 0,
+            edit_class_scroll: UniformListScrollHandle::new(),
             class_list_scroll: UniformListScrollHandle::new(),
             file_list_scroll: UniformListScrollHandle::new(),
             box_list_scroll: UniformListScrollHandle::new(),
@@ -303,8 +318,9 @@ impl Workspace {
     /// True when a text entry has focus — configurable shortcuts must not
     /// fire (Python parity). Escape is exempt (handled by caller).
     pub fn entry_focused(&self, window: &Window, cx: &App) -> bool {
-        let entry_focus = self.class_search.read(cx).focus_handle(cx);
-        entry_focus.is_focused(window) || self.autolabel.any_entry_focused(window, cx)
+        self.class_search.read(cx).focus_handle(cx).is_focused(window)
+            || self.edit_class_search.read(cx).focus_handle(cx).is_focused(window)
+            || self.autolabel.any_entry_focused(window, cx)
     }
 
     /// Workspace shortcuts are ignored while a dialog is up, a text field
@@ -1271,12 +1287,13 @@ impl Workspace {
     fn render_class_list(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = ThemeState::current(cx);
         let state = app_state(cx);
-        let filtered: Vec<(usize, i64, String, (u8, u8, u8), usize)> = state
+        let filtered: Vec<(usize, i64, String, (u8, u8, u8), usize, bool)> = state
             .filtered_classes
             .iter()
             .filter_map(|&ix| {
                 state.classes.get(ix).map(|c| {
-                    (ix, c.id, c.name.clone(), c.color, state.class_counts.get(&c.id).copied().unwrap_or(0))
+                    let n = state.class_counts.get(&c.id).copied().unwrap_or(0);
+                    (ix, c.id, c.name.clone(), c.color, n, state.is_pinned(&c.name))
                 })
             })
             .collect();
@@ -1291,19 +1308,22 @@ impl Workspace {
             )).into_any_element();
         }
 
+        // `current_class_index` indexes `classes`; it equals the class id
+        // only when the class file has no blank lines.
         let on_click = std::rc::Rc::new(cx.listener(move |_ws: &mut Workspace, ix: &usize, _window, cx| {
-            if let Some(c) = app_state(cx).classes.get(*ix) {
-                app_state_mut(cx).current_class_index = c.id;
-                cx.notify();
-            }
+            app_state_mut(cx).current_class_index = *ix as i64;
+            cx.notify();
+        }));
+        let on_pin = std::rc::Rc::new(cx.listener(move |ws: &mut Workspace, name: &String, _window, cx| {
+            ws.toggle_pinned_class(name, cx);
         }));
 
         uniform_list("class-list", count, move |range, _window, _cx| {
             let mut rows = Vec::new();
             for rix in range {
-                let (ix, id, name, color, n) = &filtered[rix];
+                let (ix, id, name, color, n, pinned) = &filtered[rix];
                 let ix = *ix;
-                let is_current = current_class == *id;
+                let is_current = current_class == ix as i64;
                 let label: SharedString = format!("{}: {}", id, name).into();
                 rows.push(
                     div()
@@ -1325,6 +1345,27 @@ impl Workspace {
                         .when(!is_current, |el| el.hover(|s| s.bg(theme.rgba(theme.fg_muted, 0.1))))
                         .child(widgets::color_swatch(*color, px(11.0), theme))
                         .child(div().flex_1().min_w_0().truncate().child(label))
+                        .child(
+                            div()
+                                .id(("class-pin", rix))
+                                .flex_none()
+                                .p(px(3.))
+                                .rounded(px(4.))
+                                .hover(|s| s.bg(theme.rgba(theme.fg_muted, 0.15)))
+                                .child(super::icons::icon(
+                                    if *pinned { "pin-filled" } else { "pin" },
+                                    12.0,
+                                    if *pinned { theme.rgb(theme.accent) } else { theme.rgba(theme.fg_muted, 0.45) },
+                                ))
+                                .on_click({
+                                    let on_pin = std::rc::Rc::clone(&on_pin);
+                                    let name = name.clone();
+                                    move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        on_pin(&name, window, cx);
+                                    }
+                                }),
+                        )
                         .child(div().w(px(48.)).flex_none().text_right()
                             .text_color(theme.rgb(theme.fg_muted))
                             .child(if counts_ready { n.to_string() } else { "...".to_string() }))
@@ -1830,32 +1871,62 @@ impl Workspace {
                     .into_any_element()
             }
             Modal::EditClass => {
-                let classes: Vec<(i64, String)> = app_state(cx)
-                    .classes
-                    .iter()
-                    .map(|c| (c.id, c.name.clone()))
+                let query = self.edit_class_search.read(cx).text();
+                let state = app_state(cx);
+                let matches: Vec<(i64, String, (u8, u8, u8), bool)> = state
+                    .matching_classes(&query)
+                    .into_iter()
+                    .map(|ix| {
+                        let c = &state.classes[ix];
+                        (c.id, c.name.clone(), c.color, state.is_pinned(&c.name))
+                    })
                     .collect();
-                let mut rows = Vec::new();
-                for (id, name) in classes {
-                    rows.push(
-                        div()
-                            .id(("edit-class-row", id as usize))
-                            .px(px(10.))
-                            .h(px(30.))
-                            .mx(px(4.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(6.))
-                            .text_size(px(12.5))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.rgba(theme.fg_muted, 0.1)))
-                            .child(name)
-                            .on_click(cx.listener(move |ws: &mut Workspace, _, _, cx| {
-                                ws.apply_edit_class(id, cx);
-                            }))
-                            .into_any_element(),
-                    );
-                }
+                let cursor = self.edit_class_cursor.min(matches.len().saturating_sub(1));
+                let count = matches.len();
+                let on_pick = std::rc::Rc::new(cx.listener(move |ws: &mut Workspace, id: &i64, _, cx| {
+                    ws.apply_edit_class(*id, cx);
+                }));
+                let list = if count == 0 {
+                    div()
+                        .p(px(10.))
+                        .child(widgets::caption("No classes match.", theme))
+                        .into_any_element()
+                } else {
+                    uniform_list("edit-class-list", count, move |range, _window, _cx| {
+                        range
+                            .map(|rix| {
+                                let (id, name, color, pinned) = &matches[rix];
+                                let id = *id;
+                                div()
+                                    .id(("edit-class-row", rix))
+                                    .px(px(10.))
+                                    .h(px(30.))
+                                    .mx(px(4.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .rounded(px(6.))
+                                    .text_size(px(12.5))
+                                    .cursor_pointer()
+                                    .when(rix == cursor, |el| el.bg(theme.selection_bg()))
+                                    .when(rix != cursor, |el| el.hover(|s| s.bg(theme.rgba(theme.fg_muted, 0.1))))
+                                    .child(widgets::color_swatch(*color, px(10.0), theme))
+                                    .child(div().flex_1().min_w_0().truncate().child(format!("{id}: {name}")))
+                                    .when(*pinned, |el| {
+                                        el.child(super::icons::icon("pin-filled", 11.0, theme.rgb(theme.accent)))
+                                    })
+                                    .on_click({
+                                        let on_pick = std::rc::Rc::clone(&on_pick);
+                                        move |_, window, cx| on_pick(&id, window, cx)
+                                    })
+                                    .into_any_element()
+                            })
+                            .collect()
+                    })
+                    .track_scroll(self.edit_class_scroll.clone())
+                    .size_full()
+                    .into_any_element()
+                };
                 widgets::panel(theme)
                     .id("modal-edit-class")
                     .w(px(320.))
@@ -1869,20 +1940,21 @@ impl Workspace {
                             .text_size(px(10.5))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.rgb(theme.fg_muted))
-                            .child("SELECT CLASS"),
+                            .child("SELECT CLASS · ↑↓ Enter"),
                     )
+                    .child(self.edit_class_search.clone())
                     .child(
                         div()
-                            .id("edit-class-list")
+                            .id("edit-class-list-frame")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
+                            .py(px(4.))
                             .rounded(px(8.))
                             .bg(theme.rgb(theme.list_bg))
                             .border_1()
                             .border_color(theme.rgba(theme.border, 0.8))
                             .flex_col()
-                            .children(rows),
+                            .child(list),
                     )
                     .into_any_element()
             }
@@ -2055,6 +2127,13 @@ impl Render for Workspace {
             self.init_from_session(window, cx);
         }
         self.update_title(window, cx);
+        // The Edit Class dialog closed (pick, Escape, backdrop) with its
+        // search field focused: hand focus back so shortcuts work again.
+        if !matches!(self.modal, Some(Modal::EditClass))
+            && self.edit_class_search.read(cx).focus_handle(cx).is_focused(window)
+        {
+            window.focus(&self.focus);
+        }
 
         let theme = ThemeState::current(cx);
         let show_left = app_state(cx).show_left_sidebar;

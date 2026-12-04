@@ -22,6 +22,9 @@ animations and drop-in compatibility with the Python tool's data.
   timestamped backups, batch ID replace, validation with live toolbar indicator,
   filmstrip thumbnails, recent projects, configurable keybindings,
   help overlay.
+- **Labeling comforts** — pin favorite classes to the top of the class lists (pin icon
+  on each class row); the zoomed region stays in view when you move to the next image;
+  class colors come from a 48-color palette spaced for contrast.
 
 ## Building
 
@@ -58,11 +61,11 @@ set ANNOTATION_TOOL_HOME=D:\path\to\Annotation-Tool
 | Delete Box                | `Delete`               |
 | Copy / Paste Boxes        | `Ctrl+C` / `Ctrl+V`    |
 | Duplicate Boxes           | `Ctrl+D`               |
-| Edit Box Class            | `Ctrl+E`               |
+| Edit Box Class            | `Ctrl+E`, then type to search, `↑`/`↓`, `Enter` |
 | Undo / Redo               | `Ctrl+Z` / `Ctrl+Y`    |
 | Save Annotations          | `Ctrl+S`               |
 | Select All                | `Ctrl+A`               |
-| Zoom In / Out / Fit       | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` or wheel |
+| Zoom In / Out / Fit       | `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, or wheel up / down |
 | Apply / Preview Preset    | tap / hold `Ctrl+1-9`  |
 | Save Preset Slot          | `Ctrl+Shift+1-9`       |
 | Unannotated Filter        | `U`                    |

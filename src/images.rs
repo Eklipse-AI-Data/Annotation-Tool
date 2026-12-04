@@ -37,6 +37,11 @@ pub const THUMB_DECODE_H: u32 = 54;
 
 /// Decodes an image file into a BGRA8 GPUI render image plus its pixel size.
 pub fn decode_render_image(path: &Path) -> DecodeResult<(Arc<RenderImage>, (u32, u32))> {
+    if is_jpeg(path) {
+        if let Some(decoded) = decode_jpeg_bgra(path) {
+            return Ok(decoded);
+        }
+    }
     let img: DynamicImage = image::ImageReader::open(path)
         .map_err(|e| format!("open {}: {e}", path.display()))?
         .decode()
@@ -45,6 +50,33 @@ pub fn decode_render_image(path: &Path) -> DecodeResult<(Arc<RenderImage>, (u32,
     let rgba = img.into_rgba8();
     let render = rgba_to_render_image(rgba);
     Ok((Arc::new(render), (w, h)))
+}
+
+fn is_jpeg(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"))
+}
+
+/// JPEG fast path: zune-jpeg (the decoder `image` uses too) writes BGRA
+/// directly, which skips the RGB→RGBA copy and the byte-swap pass.
+/// `None` for anything it does not turn into BGRA (grayscale, CMYK, broken
+/// files): the caller then takes the generic path and its error messages.
+fn decode_jpeg_bgra(path: &Path) -> Option<(Arc<RenderImage>, (u32, u32))> {
+    use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+    let data = std::fs::read(path).ok()?;
+    let options = DecoderOptions::default()
+        .set_strict_mode(false)
+        .set_max_width(usize::MAX)
+        .set_max_height(usize::MAX)
+        .jpeg_set_out_colorspace(ColorSpace::BGRA);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data.as_slice()), options);
+    let pixels = decoder.decode().ok()?;
+    let (w, h) = decoder.dimensions()?;
+    let (w, h) = (w as u32, h as u32);
+    // `from_raw` checks the length: 4 bytes per pixel or no fast path.
+    let bgra = RgbaImage::from_raw(w, h, pixels)?;
+    Some((Arc::new(RenderImage::new(vec![Frame::new(bgra)])), (w, h)))
 }
 
 /// RGBA8 buffer → BGRA `RenderImage` (GPUI expects BGRA byte order).
@@ -58,14 +90,35 @@ pub fn rgba_to_render_image(mut rgba: RgbaImage) -> RenderImage {
 /// Decodes and fits a thumbnail inside `max_w x max_h` (like PIL's
 /// `Image.thumbnail` — aspect preserved, never upscaled).
 pub fn decode_thumbnail(path: &Path, max_w: u32, max_h: u32) -> DecodeResult<Arc<RenderImage>> {
-    let img: DynamicImage = image::ImageReader::open(path)
-        .map_err(|e| format!("open {}: {e}", path.display()))?
-        .decode()
-        .map_err(|e| format!("decode {}: {e}", path.display()))?;
+    let scaled = if is_jpeg(path) { decode_jpeg_scaled(path, max_w * 2, max_h * 2) } else { None };
+    let img = match scaled {
+        Some(img) => img,
+        None => image::ImageReader::open(path)
+            .map_err(|e| format!("open {}: {e}", path.display()))?
+            .decode()
+            .map_err(|e| format!("decode {}: {e}", path.display()))?,
+    };
     let thumb = img.thumbnail(max_w, max_h);
     drop(img); // release the full-resolution bitmap before converting
     let rgba = thumb.into_rgba8();
     Ok(Arc::new(rgba_to_render_image(rgba)))
+}
+
+/// JPEG decoded at 1/2, 1/4 or 1/8 size in the DCT domain — the smallest
+/// scale that still covers `min_w x min_h` — which skips most of the
+/// full-resolution work a thumbnail does not need. `None` → generic path.
+fn decode_jpeg_scaled(path: &Path, min_w: u32, min_h: u32) -> Option<DynamicImage> {
+    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut decoder = jpeg_decoder::Decoder::new(file);
+    decoder.scale(min_w.min(u16::MAX as u32) as u16, min_h.min(u16::MAX as u32) as u16).ok()?;
+    let pixels = decoder.decode().ok()?;
+    let info = decoder.info()?;
+    let (w, h) = (info.width as u32, info.height as u32);
+    match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => image::RgbImage::from_raw(w, h, pixels).map(DynamicImage::ImageRgb8),
+        jpeg_decoder::PixelFormat::L8 => image::GrayImage::from_raw(w, h, pixels).map(DynamicImage::ImageLuma8),
+        _ => None,
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -385,6 +438,56 @@ pub fn load_thumb<E, F>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Writes a 1280×720 color JPEG into a fresh temp dir; returns its path.
+    fn color_jpeg(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("annot-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("color.jpg");
+        image::RgbImage::from_fn(1280, 720, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x ^ y) % 256) as u8]))
+            .save(&path)
+            .unwrap();
+        path
+    }
+
+    /// The generic path: `image` decode → RGBA → BGRA swap.
+    fn generic_bgra(path: &Path) -> Vec<u8> {
+        let rgba = image::open(path).unwrap().into_rgba8();
+        rgba_to_render_image(rgba).as_bytes(0).unwrap().to_vec()
+    }
+
+    #[test]
+    fn jpeg_fast_path_matches_generic_decode() {
+        let path = color_jpeg("fast");
+        let (fast, dims) = decode_jpeg_bgra(&path).expect("fast path");
+        let fast = fast.as_bytes(0).unwrap();
+        let generic = generic_bgra(&path);
+        assert_eq!(dims, image::image_dimensions(&path).unwrap());
+        assert_eq!(fast.len(), generic.len());
+        let max_diff = fast.iter().zip(&generic).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(max_diff <= 1, "max channel difference {max_diff}");
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn grayscale_jpeg_falls_back_and_thumbnails_fit() {
+        let dir = std::env::temp_dir().join(format!("annot-gray-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gray.jpg");
+        image::GrayImage::from_fn(320, 200, |x, y| image::Luma([((x + y) % 256) as u8])).save(&path).unwrap();
+        let (img, dims) = decode_render_image(&path).unwrap();
+        assert_eq!(dims, (320, 200));
+        assert_eq!(img.as_bytes(0).unwrap(), generic_bgra(&path).as_slice());
+        // Scaled JPEG thumbnail: aspect kept inside 96×54.
+        let thumb = decode_thumbnail(&path, THUMB_DECODE_W, THUMB_DECODE_H).unwrap();
+        let size = thumb.size(0);
+        assert_eq!((size.width.0, size.height.0), (86, 54));
+        let sample = color_jpeg("thumb");
+        let thumb = decode_thumbnail(&sample, THUMB_DECODE_W, THUMB_DECODE_H).unwrap();
+        assert_eq!((thumb.size(0).width.0, thumb.size(0).height.0), (96, 54));
+        std::fs::remove_dir_all(sample.parent().unwrap()).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn lru_reports_evictions_and_replacements() {

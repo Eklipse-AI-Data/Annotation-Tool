@@ -1,6 +1,6 @@
 [package]
 name = "annotation-tool"
-version = "2.0.1"
+version = "2.1.0"
 edition = "2024"
 description = "YOLO annotation tool (Rust/GPUI port of Annotation-Tool)"
 license = "MIT"
@@ -8,6 +8,11 @@ license = "MIT"
 [dependencies]
 gpui = "=0.2.2"
 image = "0.25"
+# Fast JPEG paths (see `images.rs`): zune-jpeg is image's own JPEG decoder,
+# used directly for BGRA output; jpeg-decoder decodes thumbnails downscaled.
+zune-jpeg = "0.5"
+zune-core = "0.5"
+jpeg-decoder = "0.3"
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

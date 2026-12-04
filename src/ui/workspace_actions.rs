@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc as std_mpsc;
 
-use gpui::{prelude::*, Context, ModifiersChangedEvent, Window};
+use gpui::{prelude::*, Context, Focusable, ModifiersChangedEvent, Window};
 use rfd::AsyncFileDialog;
 
 use crate::actions::*;
@@ -163,7 +163,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke.key;
-        let modifiers = &event.keystroke.modifiers;
 
         // Escape reaches this raw handler only when no keybinding matched
         // it (e.g. a text field or Settings has focus); otherwise it arrives
@@ -177,45 +176,34 @@ impl Workspace {
             return;
         }
 
-        // Preset slots: Ctrl+1..9 tap/hold, Ctrl+Shift+1..9 save.
-        let slot_from_key = |key: &str| -> Option<u8> {
-            if key.len() == 1 && key.as_bytes()[0].is_ascii_digit() {
-                let d = key.as_bytes()[0] - b'0';
-                if (1..=9).contains(&d) {
-                    return Some(d);
-                }
-            }
-            None
-        };
-        // Presets edit the boxes behind any dialog, so dialogs block them.
-        let presets_blocked = self.modal.is_some() || self.entry_focused(window, cx);
-
-        if modifiers.control && !modifiers.shift && !modifiers.alt {
-            if let Some(slot) = slot_from_key(key) {
-                if presets_blocked {
-                    return;
-                }
-                match self.preset_key {
-                    PresetKey::Previewing { .. } => return, // locked until Ctrl up
-                    PresetKey::Pressed { slot: held, .. } if held == slot => return, // key repeat
-                    PresetKey::Idle | PresetKey::Pressed { .. } => {}
-                }
-                self.preset_ticket += 1;
-                let ticket = self.preset_ticket;
-                self.preset_key = PresetKey::Pressed { slot, ticket };
-                cx.spawn(async move |this: gpui::WeakEntity<Workspace>, cx: &mut gpui::AsyncApp| {
-                    smol::Timer::after(std::time::Duration::from_millis(PRESET_HOLD_MS)).await;
-                    let _ = this.update(cx, |ws, cx| ws.preset_hold_elapsed(ticket, cx));
-                })
-                .detach();
-            }
-        } else if modifiers.control && modifiers.shift && !modifiers.alt {
-            if let Some(slot) = slot_from_key(key) {
-                if !presets_blocked {
-                    self.save_preset(slot, cx);
-                }
-            }
+        if matches!(self.modal, Some(Modal::EditClass)) {
+            self.edit_class_key(key, cx);
+            return;
         }
+        // Presets edit the boxes behind any dialog, so dialogs block them.
+        let Some((slot, save)) = preset_slot(&event.keystroke) else {
+            return;
+        };
+        if self.modal.is_some() || self.entry_focused(window, cx) {
+            return;
+        }
+        if save {
+            self.save_preset(slot, cx);
+            return;
+        }
+        match self.preset_key {
+            PresetKey::Previewing { .. } => return, // locked until Ctrl up
+            PresetKey::Pressed { slot: held, .. } if held == slot => return, // key repeat
+            PresetKey::Idle | PresetKey::Pressed { .. } => {}
+        }
+        self.preset_ticket += 1;
+        let ticket = self.preset_ticket;
+        self.preset_key = PresetKey::Pressed { slot, ticket };
+        cx.spawn(async move |this: gpui::WeakEntity<Workspace>, cx: &mut gpui::AsyncApp| {
+            smol::Timer::after(std::time::Duration::from_millis(PRESET_HOLD_MS)).await;
+            let _ = this.update(cx, |ws, cx| ws.preset_hold_elapsed(ticket, cx));
+        })
+        .detach();
     }
 
     /// Hold timer for the press identified by `ticket`: still held → preview.
@@ -235,19 +223,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = &event.keystroke.key;
-        let slot_from_key = |key: &str| -> Option<u8> {
-            if key.len() == 1 && key.as_bytes()[0].is_ascii_digit() {
-                let d = key.as_bytes()[0] - b'0';
-                if (1..=9).contains(&d) {
-                    return Some(d);
-                }
-            }
-            None
-        };
-        if let Some(slot) = slot_from_key(key) {
-            // Released before the hold timer: a tap → apply. (Releasing the
-            // digit while Previewing does nothing; Ctrl up hides it.)
+        // Released before the hold timer: a tap → apply. (Releasing the
+        // digit while Previewing does nothing; Ctrl up hides it.)
+        if let Some(slot) = digit_slot(&event.keystroke.key) {
             if let PresetKey::Pressed { slot: held, .. } = self.preset_key {
                 if held == slot {
                     self.preset_key = PresetKey::Idle;
@@ -268,7 +246,10 @@ impl Workspace {
             return;
         }
         match std::mem::take(&mut self.preset_key) {
-            PresetKey::Idle | PresetKey::Pressed { .. } => {}
+            PresetKey::Idle => {}
+            // Ctrl released before the digit and before the hold timer: the
+            // tap is complete. (Dropping it here made quick taps do nothing.)
+            PresetKey::Pressed { slot, .. } => self.apply_preset(slot, cx),
             PresetKey::Previewing { slot } => {
                 // Hide only the preview this hold put up — not, say, Auto
                 // Label suggestions that arrived meanwhile.
@@ -425,7 +406,8 @@ impl Workspace {
                 }
             }
         }
-        names.sort_by(|a, b| classes::natural_sort_key(a).cmp(&classes::natural_sort_key(b)));
+        // One key per name instead of two per comparison.
+        names.sort_by_cached_key(|name| classes::natural_sort_key(name));
         state.full_image_list = names;
         state.image_list = state.full_image_list.clone();
         state.unannotated_filter_active = false;
@@ -441,6 +423,8 @@ impl Workspace {
         if app_state(cx).auto_save && app_state(cx).is_dirty() {
             self.autolabel_mark_current_reviewed(cx);
         }
+        // Captured before the size is cleared: the zoomed region to keep.
+        let focus = self.canvas.read(cx).view_focus(app_state(cx));
         {
             let state = app_state_mut(cx);
             if state.auto_save && state.current_image_index != -1 {
@@ -454,7 +438,7 @@ impl Workspace {
         }
         self.canvas.update(cx, |canvas, cx| {
             let path = PathBuf::from(&app_state(cx).image_dir).join(&app_state(cx).image_list[index]);
-            canvas.request_image(path, cx);
+            canvas.request_image(path, focus, cx);
         });
         self.refresh_validation(cx);
         self.sync_filmstrip_current(cx);
@@ -795,7 +779,32 @@ impl Workspace {
         if app_state(cx).selected_indices.is_empty() {
             return;
         }
+        self.edit_class_search.update(cx, |entry, cx| entry.set_text("", cx));
+        self.edit_class_cursor = 0;
         self.modal = Some(Modal::EditClass);
+        window.focus(&self.edit_class_search.read(cx).focus_handle(cx));
+        cx.notify();
+    }
+
+    /// Up/Down move the Edit Class highlight, Enter applies it.
+    fn edit_class_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        let query = self.edit_class_search.read(cx).text();
+        let matches = app_state(cx).matching_classes(&query);
+        let last = matches.len().saturating_sub(1);
+        let cursor = self.edit_class_cursor.min(last);
+        match key {
+            "down" => self.edit_class_cursor = (cursor + 1).min(last),
+            "up" => self.edit_class_cursor = cursor.saturating_sub(1),
+            "enter" => {
+                if let Some(&ix) = matches.get(cursor) {
+                    let id = app_state(cx).classes[ix].id;
+                    self.apply_edit_class(id, cx);
+                }
+                return;
+            }
+            _ => return,
+        }
+        self.edit_class_scroll.scroll_to_item(self.edit_class_cursor, gpui::ScrollStrategy::Center);
         cx.notify();
     }
 
@@ -993,16 +1002,38 @@ impl Workspace {
     }
 
     pub fn apply_class_search(&mut self, cx: &mut Context<Self>) {
-        let query = self.class_search.read(cx).text().to_lowercase();
-        let state = app_state_mut(cx);
-        state.filtered_classes = state
-            .classes
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.name.to_lowercase().contains(&query))
-            .map(|(ix, _)| ix)
-            .collect();
+        let query = self.class_search.read(cx).text();
+        app_state_mut(cx).filter_classes(&query);
         cx.notify();
+    }
+
+    pub fn toggle_pinned_class(&mut self, name: &str, cx: &mut Context<Self>) {
+        let state = app_state_mut(cx);
+        state.toggle_pinned(name);
+        state.save_session();
+        self.apply_class_search(cx);
+    }
+
+    /// Re-reads the class file, then reopens the current image *without*
+    /// the autosave `load_image` does: the in-memory boxes carry ids of the
+    /// old class list, and saving them against the new one silently drops
+    /// every box whose id the new list lacks.
+    fn reload_classes(&mut self, cx: &mut Context<Self>) {
+        let query = self.class_search.read(cx).text();
+        {
+            let state = app_state_mut(cx);
+            state.classes = classes::load_classes(&paths::classes_file());
+            state.filter_classes(&query);
+            if state.current_class_index >= state.classes.len() as i64 {
+                state.current_class_index = state.classes.len() as i64 - 1;
+            }
+            state.refresh_preset_scope();
+        }
+        let index = app_state(cx).current_image_index;
+        if index != -1 {
+            app_state_mut(cx).current_image_index = -1;
+            self.load_image(index as usize, cx);
+        }
     }
 
     pub fn refresh_class_counts(&mut self, cx: &mut Context<Self>) {
@@ -1189,29 +1220,18 @@ impl Workspace {
             "Confirm",
             format!("Overwrite current classes with {preset_file}?"),
             Box::new(move |ws, _window, cx| {
+                // Save pending edits while their class ids are still valid.
+                let state = app_state_mut(cx);
+                if state.auto_save && state.is_dirty() {
+                    state.save_annotations();
+                }
                 let copied = std::fs::copy(&source, &target);
                 if let Err(e) = &copied {
                     ws.alert("Error", format!("Could not load {preset_name} into {}: {e}", target.display()));
                 }
                 if copied.is_ok() {
                     Workspace::autolabel_remember_preset(&preset_name, cx);
-                    {
-                        let state = app_state_mut(cx);
-                        state.classes = classes::load_classes(&paths::classes_file());
-                        state.filtered_classes = (0..state.classes.len()).collect();
-                        if state.current_class_index >= state.classes.len() as i64 {
-                            state.current_class_index = if state.classes.is_empty() {
-                                -1
-                            } else {
-                                state.classes.len() as i64 - 1
-                            };
-                        }
-                        state.refresh_preset_scope();
-                    }
-                    let index = app_state(cx).current_image_index;
-                    if index != -1 {
-                        self_load_image(ws, index as usize, cx);
-                    }
+                    ws.reload_classes(cx);
                     ws.alert("Success", "Preset loaded!");
                 }
                 cx.notify();
@@ -1352,30 +1372,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.end_task(cx);
-        {
-            if let Err(e) = classes::save_classes(&paths::classes_file(), &new_classes) {
-                let msg = format!("Could not save {}: {e}", paths::classes_file().display());
-                self.alert("Error", msg);
-            }
-            let state = app_state_mut(cx);
-            state.classes = classes::load_classes(&paths::classes_file());
-            state.filtered_classes = (0..state.classes.len()).collect();
-            if state.current_class_index >= state.classes.len() as i64 {
-                state.current_class_index = if state.classes.is_empty() {
-                    -1
-                } else {
-                    state.classes.len() as i64 - 1
-                };
-            }
-            state.refresh_preset_scope();
+        if let Err(e) = classes::save_classes(&paths::classes_file(), &new_classes) {
+            let msg = format!("Could not save {}: {e}", paths::classes_file().display());
+            self.alert("Error", msg);
         }
-        // Suppress the autosave that load_image would otherwise perform
-        // (in-memory boxes still carry pre-remap ids) — Python parity.
-        let index = app_state(cx).current_image_index;
-        if index != -1 {
-            app_state_mut(cx).current_image_index = -1;
-            self.load_image(index as usize, cx);
-        }
+        self.reload_classes(cx);
         self.refresh_class_counts(cx);
         let mut msg = format!("Classes updated! {updated} annotation file(s) rewritten.");
         if let Some(backup) = &backup_dir {
@@ -1575,11 +1576,6 @@ impl Workspace {
     }
 }
 
-// Helper so the game-preset confirm closure can call load_image on `ws`.
-fn self_load_image(ws: &mut Workspace, index: usize, cx: &mut Context<Workspace>) {
-    ws.load_image(index, cx);
-}
-
 // ---------------------------------------------------------------------------
 // Small extension: attach a completion callback to a background task result.
 // ---------------------------------------------------------------------------
@@ -1603,5 +1599,58 @@ impl<T: Send + 'static> DetachAndAttach<T> for gpui::Task<T> {
             let _ = cx.update(|cx| on_done(value, cx));
         })
         .detach();
+    }
+}
+
+/// Preset slot 1-9 for a digit key name.
+fn digit_slot(key: &str) -> Option<u8> {
+    match key.as_bytes() {
+        [d @ b'1'..=b'9'] => Some(d - b'0'),
+        _ => None,
+    }
+}
+
+/// Ctrl+1..9 → `(slot, false)` (apply/preview), Ctrl+Shift+1..9 →
+/// `(slot, true)` (save). GPUI on Windows reports Ctrl+Shift+1 as key `!`
+/// with Shift cleared, so the shifted digit symbols of the US layout map
+/// back to their digit as a save.
+fn preset_slot(keystroke: &gpui::Keystroke) -> Option<(u8, bool)> {
+    const SHIFTED_DIGITS: [&str; 9] = ["!", "@", "#", "$", "%", "^", "&", "*", "("];
+    let m = &keystroke.modifiers;
+    if !m.control || m.alt || m.platform {
+        return None;
+    }
+    if let Some(slot) = digit_slot(&keystroke.key) {
+        return Some((slot, m.shift));
+    }
+    let ix = SHIFTED_DIGITS.iter().position(|s| *s == keystroke.key)?;
+    Some((ix as u8 + 1, true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preset_slot;
+    use gpui::{Keystroke, Modifiers};
+
+    fn key(key: &str, control: bool, shift: bool) -> Keystroke {
+        Keystroke {
+            modifiers: Modifiers { control, shift, ..Default::default() },
+            key: key.into(),
+            key_char: None,
+        }
+    }
+
+    #[test]
+    fn preset_slot_maps_taps_and_saves() {
+        assert_eq!(preset_slot(&key("1", true, false)), Some((1, false)));
+        assert_eq!(preset_slot(&key("9", true, false)), Some((9, false)));
+        // Windows: Ctrl+Shift+3 arrives as "#" without Shift.
+        assert_eq!(preset_slot(&key("#", true, false)), Some((3, true)));
+        assert_eq!(preset_slot(&key("(", true, false)), Some((9, true)));
+        // macOS/Linux keep the digit and the Shift flag.
+        assert_eq!(preset_slot(&key("3", true, true)), Some((3, true)));
+        assert_eq!(preset_slot(&key("0", true, false)), None);
+        assert_eq!(preset_slot(&key("1", false, false)), None);
+        assert_eq!(preset_slot(&key("e", true, false)), None);
     }
 }
